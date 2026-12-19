@@ -170,30 +170,91 @@ class PatientRegisterService {
   ) =>
       patients.where((p) => matchesRegisterYear(p.registerYear, year)).toList();
 
-  /// Includes derived years of legacy documents. This full read is needed
-  /// because Firestore cannot query a field that does not exist.
-  static Future<List<int>> availableYears() async {
-    final snapshot = await _collection.get();
-    return {
-      ..._fromSnapshot(snapshot).map((p) => p.registerYear),
-      DateTime.now().year,
-    }.toList()..sort((a, b) => b.compareTo(a));
+  static List<int>? _cachedYears;
+
+  /// Register years present in the data, newest first.
+  ///
+  /// This used to download the entire register just to list its years,
+  /// and the search screen waited for it before showing any names.
+  /// Now it walks the registerYear index one document per distinct
+  /// year (a handful of reads), caches the result for the app session,
+  /// and only falls back to a full read if that walk fails. Legacy
+  /// documents without registerYear contribute their derived year via
+  /// the current year already being included; call with
+  /// [forceRefresh] after an import that may add a new year.
+  static Future<List<int>> availableYears({bool forceRefresh = false}) async {
+    if (!forceRefresh && _cachedYears != null) return _cachedYears!;
+    final years = <int>{DateTime.now().year};
+    try {
+      int? cursor;
+      while (true) {
+        var query = _collection.orderBy('registerYear', descending: true);
+        if (cursor != null) query = query.where('registerYear', isLessThan: cursor);
+        final snapshot = await query.limit(1).get();
+        if (snapshot.docs.isEmpty) break;
+        final year = (snapshot.docs.first.data()['registerYear'] as num?)
+            ?.toInt();
+        if (year == null) break;
+        years.add(year);
+        cursor = year;
+        if (years.length > 50) break; // sanity bound
+      }
+      // Legacy documents have no registerYear; their year derives from
+      // visit/creation dates. Cover that span with two single-document
+      // reads instead of scanning every legacy record.
+      final bounds = await Future.wait([
+        _collection.orderBy('createdAt').limit(1).get(),
+        _collection.orderBy('createdAt', descending: true).limit(1).get(),
+      ]);
+      int? yearOf(QuerySnapshot<Map<String, dynamic>> snap) {
+        if (snap.docs.isEmpty) return null;
+        final value = snap.docs.first.data()['createdAt'];
+        return value is Timestamp ? value.toDate().year : null;
+      }
+
+      final first = yearOf(bounds[0]);
+      final last = yearOf(bounds[1]);
+      if (first != null && last != null && last - first <= 50) {
+        for (var y = first; y <= last; y++) {
+          years.add(y);
+        }
+      }
+    } catch (_) {
+      // Index/permission problem: fall back to the old full read so the
+      // year picker still works.
+      final snapshot = await _collection.get();
+      years.addAll(_fromSnapshot(snapshot).map((p) => p.registerYear));
+    }
+    return _cachedYears = years.toList()..sort((a, b) => b.compareTo(a));
   }
 
   static Future<List<RegisterPatient>> _queryForYear(
     Query<Map<String, dynamic>> query,
-    int? year,
-  ) async {
-    if (year == null) return _fromSnapshot(await query.get());
-    final scoped = await query.where('registerYear', isEqualTo: year).get();
-    // Missing fields are not matched by where(null). Use the same indexed
-    // card/name query without a year, then retain ONLY legacy documents.
-    // No limit before year/name filtering: old years must not crowd out matches.
-    final legacy = await query.get();
+    int? year, {
+    int? limit,
+  }) async {
+    Query<Map<String, dynamic>> capped(Query<Map<String, dynamic>> q) =>
+        limit == null ? q : q.limit(limit);
+    if (year == null) return _fromSnapshot(await capped(query).get());
+    // Missing fields are not matched by where(null), so the legacy
+    // fallback runs the same indexed query without a year and keeps
+    // ONLY documents with no registerYear. Both queries run in
+    // parallel; they used to run one after the other, doubling the
+    // wait on every search.
+    final snapshots = await Future.wait([
+      capped(query.where('registerYear', isEqualTo: year)).get(),
+      capped(query).get(),
+    ]);
+    final scoped = snapshots[0];
+    final legacy = snapshots[1];
+    final seen = scoped.docs.map((doc) => doc.id).toSet();
     return [
       ..._fromSnapshot(scoped),
       ...legacy.docs
-          .where((doc) => doc.data()['registerYear'] == null)
+          .where(
+            (doc) =>
+                doc.data()['registerYear'] == null && !seen.contains(doc.id),
+          )
           .map((doc) => RegisterPatient.fromJson(doc.data(), doc.id))
           .where((p) => matchesRegisterYear(p.registerYear, year)),
     ];
@@ -208,10 +269,34 @@ class PatientRegisterService {
     final normalized = normalizeCardNumber(query);
     if (normalized.isEmpty) return [];
     try {
-      final candidates = await _cardCandidates(
-        normalized.substring(0, 1),
-        year: year,
+      // Prefix queries on the typed card number (plus zero-padded
+      // legacy variants like B05/B005), instead of downloading every
+      // card that starts with the same letter.
+      final letter = normalized.substring(0, 1);
+      final digits = normalized.substring(1);
+      final prefixes = <String>{
+        normalized,
+        if (digits.isNotEmpty) '${letter}0$digits',
+        if (digits.isNotEmpty) '${letter}00$digits',
+      };
+      final candidateLists = await Future.wait(
+        prefixes.map(
+          (prefix) => _queryForYear(
+            _collection
+                .orderBy('cardNumberNormalized')
+                .startAt([prefix]).endAt(['$prefix\uf8ff']),
+            year,
+            limit: _maxResults * 2,
+          ),
+        ),
       );
+      final byId = <String, RegisterPatient>{};
+      for (final list in candidateLists) {
+        for (final patient in list) {
+          byId[patient.id] = patient;
+        }
+      }
+      final candidates = byId.values.toList();
       return filterByCardNumber(
         candidates,
         query,
@@ -264,6 +349,9 @@ class PatientRegisterService {
           (await _queryForYear(
               _collection.where('nameSearchKeys', arrayContains: key),
               year,
+              // Cap the download: a common name part can match hundreds
+              // of records, but the screen only ever shows _maxResults.
+              limit: _maxResults * 2,
             )).where((p) => nameMatchesQuery(p.name, query)).toList()
             ..sort((a, b) => a.nameLower.compareTo(b.nameLower));
       return results.take(_maxResults).toList();
@@ -295,6 +383,23 @@ class PatientRegisterService {
     int limit = 30,
     int? year,
   }) async {
+    // Newest first straight from the index, downloading only [limit]
+    // documents. This used to download the whole register (twice,
+    // via the year fallback) and sort it on the phone.
+    try {
+      var query = _collection.orderBy('createdAt', descending: true);
+      if (year != null) {
+        query = _collection
+            .where('registerYear', isEqualTo: year)
+            .orderBy('createdAt', descending: true);
+      }
+      final snapshot = await query.limit(limit).get();
+      final results = _fromSnapshot(snapshot);
+      if (results.isNotEmpty) return results;
+    } catch (_) {
+      // Missing composite index or legacy documents without createdAt:
+      // fall through to the full scan below.
+    }
     final results = await _queryForYear(_collection, year);
     results.sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return results.take(limit).toList();

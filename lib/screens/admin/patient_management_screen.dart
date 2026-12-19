@@ -29,7 +29,17 @@ class _PatientManagementScreenState extends State<PatientManagementScreen> {
   }
 
   Future<void> _loadPatients() async {
-    setState(() => _isLoading = true);
+    // Show the cached list instantly, then refresh in the background
+    // instead of staring at a spinner while everyone downloads.
+    final cached = await DataService.getCachedPatients();
+    if (mounted && cached.isNotEmpty) {
+      setState(() {
+        _patients = cached;
+        _isLoading = false;
+      });
+    } else if (mounted) {
+      setState(() => _isLoading = true);
+    }
 
     try {
       final patients = await DataService.getAllPatients();

@@ -50,7 +50,7 @@ class _PatientRegisterScreenState extends State<PatientRegisterScreen> {
 
   void _onQueryChanged(String _) {
     _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 350), _runSearch);
+    _debounce = Timer(const Duration(milliseconds: 200), _runSearch);
   }
 
   Future<void> _runSearch() async {
@@ -67,10 +67,24 @@ class _PatientRegisterScreenState extends State<PatientRegisterScreen> {
       _isLoading = true;
       _error = null;
     });
+    // Refresh the year list in the background. Search results must
+    // never wait on it: listing years used to download the whole
+    // register before a single name could appear.
+    if (_reloadYears) {
+      _reloadYears = false;
+      unawaited(
+        PatientRegisterService.availableYears().then((years) {
+          if (!mounted) return;
+          setState(() {
+            _years = {
+              ...years,
+              if (_selectedYear != null) _selectedYear!,
+            }.toList()..sort((a, b) => b.compareTo(a));
+          });
+        }).catchError((_) {}),
+      );
+    }
     try {
-      final years = _reloadYears
-          ? await PatientRegisterService.availableYears()
-          : _years;
       final results = text.isEmpty
           ? await PatientRegisterService.recentPatients(year: _selectedYear)
           : await PatientRegisterService.search(
@@ -80,9 +94,6 @@ class _PatientRegisterScreenState extends State<PatientRegisterScreen> {
             );
       if (!mounted || id != _searchId) return;
       setState(() {
-        _years = {...years, if (_selectedYear != null) _selectedYear!}.toList()
-          ..sort((a, b) => b.compareTo(a));
-        _reloadYears = false;
         _results = results;
         _isLoading = false;
       });

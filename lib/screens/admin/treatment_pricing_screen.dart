@@ -34,7 +34,11 @@ class _TreatmentPricingScreenState extends State<TreatmentPricingScreen> {
 
     try {
       final treatments = await DataService.getPendingTreatments();
-      final patients = await DataService.getAllPatients();
+      // Only the patients who actually have pending treatments,
+      // not every patient ever admitted.
+      final patients = await DataService.getPatientsByIds(
+        treatments.map((t) => t.patientId),
+      );
 
       setState(() {
         _pendingTreatments = treatments;

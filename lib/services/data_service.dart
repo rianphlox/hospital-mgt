@@ -103,6 +103,43 @@ class DataService {
     }
   }
 
+  /// Patients already cached on this device: instant, no network.
+  static Future<List<Patient>> getCachedPatients() async {
+    try {
+      final snapshot = await _firestore
+          .collection('patients')
+          .get(const GetOptions(source: Source.cache));
+      final patients = snapshot.docs
+          .map((doc) => Patient.fromJson(doc.data(), doc.id))
+          .toList();
+      patients.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      return patients;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /// Fetch only the named patients (e.g. those with pending
+  /// treatments), in parallel, instead of the whole collection.
+  static Future<List<Patient>> getPatientsByIds(Iterable<String> ids) async {
+    final unique = ids.toSet().toList();
+    final patients = <Patient>[];
+    for (var i = 0; i < unique.length; i += 20) {
+      final docs = await Future.wait(
+        unique
+            .skip(i)
+            .take(20)
+            .map((id) => _firestore.collection('patients').doc(id).get()),
+      );
+      for (final doc in docs) {
+        if (doc.exists && doc.data() != null) {
+          patients.add(Patient.fromJson(doc.data()!, doc.id));
+        }
+      }
+    }
+    return patients;
+  }
+
   static Future<int> calculatePatientTotalBill(String patientId) async {
     try {
       // Get all priced treatments for this patient
@@ -255,28 +292,48 @@ class DataService {
   // Get all pending treatments across all patients for admin pricing
   static Future<List<Treatment>> getPendingTreatments() async {
     try {
-      final patientsSnapshot = await _firestore.collection('patients').get();
-      List<Treatment> pendingTreatments = [];
-
-      for (final patientDoc in patientsSnapshot.docs) {
-        // Get pending treatments for this patient
-        final treatmentsSnapshot = await _firestore
-            .collection('patients')
-            .doc(patientDoc.id)
-            .collection('treatments')
+      // One collection-group query across every patient's treatments,
+      // instead of downloading all patients then querying each one
+      // in turn (which got slower with every admission).
+      try {
+        final snapshot = await _firestore
+            .collectionGroup('treatments')
             .where('pricingStatus', isEqualTo: 'pending')
             .get();
-
-        final treatments = treatmentsSnapshot.docs.map((doc) {
-          return Treatment.fromJson(doc.data(), doc.id);
-        }).toList();
-
-        pendingTreatments.addAll(treatments);
+        final treatments = snapshot.docs
+            .map((doc) => Treatment.fromJson(doc.data(), doc.id))
+            .toList()
+          ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+        return treatments;
+      } catch (_) {
+        // Collection-group index/rules not ready: fall back to
+        // per-patient queries, but run them in parallel batches.
+        final patientsSnapshot = await _firestore.collection('patients').get();
+        final pending = <Treatment>[];
+        final docs = patientsSnapshot.docs;
+        for (var i = 0; i < docs.length; i += 20) {
+          final batch = docs.skip(i).take(20);
+          final snapshots = await Future.wait(
+            batch.map(
+              (doc) => _firestore
+                  .collection('patients')
+                  .doc(doc.id)
+                  .collection('treatments')
+                  .where('pricingStatus', isEqualTo: 'pending')
+                  .get(),
+            ),
+          );
+          for (final snapshot in snapshots) {
+            pending.addAll(
+              snapshot.docs.map(
+                (doc) => Treatment.fromJson(doc.data(), doc.id),
+              ),
+            );
+          }
+        }
+        pending.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+        return pending;
       }
-
-      // Sort by timestamp descending on client side
-      pendingTreatments.sort((a, b) => b.timestamp.compareTo(a.timestamp));
-      return pendingTreatments;
     } catch (e) {
       FirebaseService.handleFirestoreError(e, OperationType.list, 'treatments');
       return [];
@@ -287,29 +344,16 @@ class DataService {
   // Update treatment with pricing information
   static Future<void> updateTreatmentPricing(Treatment treatment) async {
     try {
-      // Find the patient that contains this treatment
-      final patientsSnapshot = await _firestore.collection('patients').get();
-
-      for (final patientDoc in patientsSnapshot.docs) {
-        final treatmentRef = _firestore
-            .collection('patients')
-            .doc(patientDoc.id)
-            .collection('treatments')
-            .doc(treatment.id);
-
-        // Check if this treatment exists in this patient's collection
-        final treatmentDoc = await treatmentRef.get();
-        if (treatmentDoc.exists) {
-          // Found the treatment, update it
-          final data = treatment.toJson();
-          data['pricedAt'] = FieldValue.serverTimestamp();
-
-          await treatmentRef.update(data);
-          return;
-        }
-      }
-
-      throw Exception('Treatment not found');
+      // The treatment already knows its patient, so go straight to
+      // the document instead of scanning every patient to find it.
+      final treatmentRef = _firestore
+          .collection('patients')
+          .doc(treatment.patientId)
+          .collection('treatments')
+          .doc(treatment.id);
+      final data = treatment.toJson();
+      data['pricedAt'] = FieldValue.serverTimestamp();
+      await treatmentRef.update(data);
     } catch (e) {
       FirebaseService.handleFirestoreError(e, OperationType.update, 'treatments');
     }
@@ -438,60 +482,64 @@ class DataService {
   // Analytics
   static Future<Map<String, int>> getPatientStats() async {
     try {
-      final snapshot = await _firestore.collection('patients').get();
-      final patients = snapshot.docs
-          .map((doc) => Patient.fromJson(doc.data(), doc.id))
-          .toList();
-
-      // Count pending treatments across all active patients
-      int pendingTreatments = 0;
-      int todayAdmissions = 0;
-      int todayTreatments = 0;
-
       final today = DateTime.now();
       final startOfDay = DateTime(today.year, today.month, today.day);
       final endOfDay = startOfDay.add(const Duration(days: 1));
+      final patients = _firestore.collection('patients');
 
-      // Count today's admissions
-      todayAdmissions = patients.where((p) =>
-        p.createdAt.isAfter(startOfDay) && p.createdAt.isBefore(endOfDay)
-      ).length;
+      // Count aggregations only: no patient documents are downloaded,
+      // and pending/today treatments are counted across all patients
+      // in two collection-group queries instead of two queries per
+      // active patient, one after another.
+      final counts = await Future.wait([
+        patients.count().get(),
+        patients
+            .where('status', isEqualTo: PatientStatus.active.name)
+            .count()
+            .get(),
+        patients
+            .where('status', isEqualTo: PatientStatus.discharged.name)
+            .count()
+            .get(),
+        patients
+            .where('createdAt',
+                isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay))
+            .where('createdAt', isLessThan: Timestamp.fromDate(endOfDay))
+            .count()
+            .get(),
+      ]);
 
-      // Get all pending treatments (this is an approximation - in real implementation
-      // you might want to use a more efficient query)
-      for (final patient in patients.where((p) => p.status == PatientStatus.active)) {
-        try {
-          final treatmentsSnapshot = await _firestore
-              .collection('patients')
-              .doc(patient.id)
-              .collection('treatments')
+      var pendingTreatments = 0;
+      var todayTreatments = 0;
+      try {
+        final treatmentCounts = await Future.wait([
+          _firestore
+              .collectionGroup('treatments')
               .where('pricingStatus', isEqualTo: 'pending')
-              .get();
-
-          pendingTreatments += treatmentsSnapshot.docs.length;
-
-          // Count today's treatments for this patient
-          final todayTreatmentsSnapshot = await _firestore
-              .collection('patients')
-              .doc(patient.id)
-              .collection('treatments')
-              .where('timestamp', isGreaterThan: startOfDay)
-              .where('timestamp', isLessThan: endOfDay)
-              .get();
-
-          todayTreatments += todayTreatmentsSnapshot.docs.length;
-        } catch (e) {
-          // Continue if there's an error with individual patient
-          continue;
-        }
+              .count()
+              .get(),
+          _firestore
+              .collectionGroup('treatments')
+              .where('timestamp',
+                  isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay))
+              .where('timestamp', isLessThan: Timestamp.fromDate(endOfDay))
+              .count()
+              .get(),
+        ]);
+        pendingTreatments = treatmentCounts[0].count ?? 0;
+        todayTreatments = treatmentCounts[1].count ?? 0;
+      } catch (_) {
+        // Collection-group index not ready yet; patient counts above
+        // are still correct, treatment counts report 0 rather than
+        // blocking the dashboard on a per-patient scan.
       }
 
       return {
-        'total': patients.length,
-        'active': patients.where((p) => p.status == PatientStatus.active).length,
-        'discharged': patients.where((p) => p.status == PatientStatus.discharged).length,
+        'total': counts[0].count ?? 0,
+        'active': counts[1].count ?? 0,
+        'discharged': counts[2].count ?? 0,
         'pendingTreatments': pendingTreatments,
-        'todayAdmissions': todayAdmissions,
+        'todayAdmissions': counts[3].count ?? 0,
         'todayTreatments': todayTreatments,
       };
     } catch (e) {

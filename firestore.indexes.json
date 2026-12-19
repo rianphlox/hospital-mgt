@@ -15,6 +15,14 @@
         { "fieldPath": "registerYear", "order": "ASCENDING" },
         { "fieldPath": "nameSearchKeys", "arrayConfig": "CONTAINS" }
       ]
+    },
+    {
+      "collectionGroup": "patient_register",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "registerYear", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

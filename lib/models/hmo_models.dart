@@ -163,6 +163,13 @@ class HmoLookupResult {
   final String? notice;
   final String? message;
 
+  /// When this result was fetched from the portal(s).
+  final DateTime? checkedAt;
+
+  /// True when served from the on-device result cache instead of a
+  /// fresh portal search.
+  final bool fromCache;
+
   const HmoLookupResult({
     required this.hmo,
     required this.label,
@@ -170,7 +177,47 @@ class HmoLookupResult {
     required this.total,
     this.notice,
     this.message,
+    this.checkedAt,
+    this.fromCache = false,
   });
+
+  HmoLookupResult copyWith({DateTime? checkedAt, bool? fromCache}) =>
+      HmoLookupResult(
+        hmo: hmo,
+        label: label,
+        results: results,
+        total: total,
+        notice: notice,
+        message: message,
+        checkedAt: checkedAt ?? this.checkedAt,
+        fromCache: fromCache ?? this.fromCache,
+      );
+
+  /// Merge per-HMO results into one "All HMOs" result. [failures] holds
+  /// a short staff-readable line per HMO that could not be checked; they
+  /// are noted above the results so a missing HMO is never silent.
+  factory HmoLookupResult.mergeAll(
+    List<HmoLookupResult> parts, {
+    List<String> failures = const [],
+    String? emptyMessage,
+    DateTime? checkedAt,
+  }) {
+    final results = [for (final part in parts) ...part.results];
+    final notices = <String>[
+      for (final part in parts)
+        if (part.notice != null) '${part.label}: ${part.notice}',
+      for (final failure in failures) failure,
+    ];
+    return HmoLookupResult(
+      hmo: 'all',
+      label: 'All HMOs',
+      results: results,
+      total: parts.fold(0, (sum, part) => sum + part.total),
+      notice: notices.isEmpty ? null : notices.join('\n'),
+      message: results.isEmpty ? emptyMessage : null,
+      checkedAt: checkedAt,
+    );
+  }
 
   factory HmoLookupResult.fromJson(Map<String, dynamic> j) {
     final raw = (j['results'] as List?) ?? const [];
@@ -185,6 +232,8 @@ class HmoLookupResult {
       total: (j['total'] as num?)?.toInt() ?? results.length,
       notice: j['notice'] as String?,
       message: j['message'] as String?,
+      checkedAt: DateTime.tryParse(j['checkedAt']?.toString() ?? ''),
+      fromCache: j['fromCache'] == true,
     );
   }
 
@@ -195,11 +244,14 @@ class HmoLookupResult {
   /// order in which each family first appears. Within a family the principal
   /// comes first, then dependants by number.
   List<HmoFamily> get families {
-    final groups = <String, List<HmoMember>>{};
+    // Keyed by HMO as well as family, so an "All HMOs" search never
+    // merges two families that happen to share an ID on different HMOs.
+    final groups = <String, (String, List<HmoMember>)>{};
     for (final m in results) {
-      groups.putIfAbsent(m.familyId ?? m.memberId, () => []).add(m);
+      final familyId = m.familyId ?? m.memberId;
+      groups.putIfAbsent('${m.hmo}:$familyId', () => (familyId, [])).$2.add(m);
     }
-    return [for (final e in groups.entries) _family(e.key, e.value)];
+    return [for (final e in groups.values) _family(e.$1, e.$2)];
   }
 
   static HmoFamily _family(String id, List<HmoMember> people) {
@@ -237,6 +289,11 @@ class HmoOption {
   const HmoOption(this.id, this.label, this.hint);
 
   static const all = [
+    HmoOption(
+      'all',
+      'All HMOs',
+      'Member ID, NHIS number or name — checks THT, PHML and Hygeia',
+    ),
     HmoOption(
       'tht',
       'THT (Total Health Trust)',

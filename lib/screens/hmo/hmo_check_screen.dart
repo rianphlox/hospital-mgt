@@ -26,10 +26,19 @@ class HmoCheckScreen extends StatefulWidget {
 
 class _HmoCheckScreenState extends State<HmoCheckScreen> {
   final _query = TextEditingController();
-  HmoOption _hmo = HmoOption.all.first;
+  // THT stays the default even though 'All HMOs' is listed first.
+  HmoOption _hmo = HmoOption.all.firstWhere((o) => o.id == 'tht');
   bool _busy = false;
   String? _error;
   HmoLookupResult? _result;
+
+  @override
+  void initState() {
+    super.initState();
+    // Log in to the portal now, while staff type, so the first search
+    // does not wait for the login.
+    HmoService.warmUp(_hmo.id);
+  }
 
   @override
   void dispose() {
@@ -37,7 +46,7 @@ class _HmoCheckScreenState extends State<HmoCheckScreen> {
     super.dispose();
   }
 
-  Future<void> _search() async {
+  Future<void> _search({bool forceRefresh = false}) async {
     final q = _query.text.trim();
     if (q.length < 2) {
       setState(() => _error = 'Enter a member ID or name.');
@@ -50,7 +59,11 @@ class _HmoCheckScreenState extends State<HmoCheckScreen> {
       _result = null;
     });
     try {
-      final r = await HmoService.lookup(hmo: _hmo.id, query: q);
+      final r = await HmoService.lookup(
+        hmo: _hmo.id,
+        query: q,
+        forceRefresh: forceRefresh,
+      );
       if (!mounted) return;
       setState(() => _result = r);
     } on HmoLookupException catch (e) {
@@ -93,17 +106,25 @@ class _HmoCheckScreenState extends State<HmoCheckScreen> {
             ],
             onChanged: _busy
                 ? null
-                : (o) => setState(() {
-                    if (o != null) _hmo = o;
-                    _result = null;
-                    _error = null;
-                  }),
+                : (o) {
+                    if (o == null) return;
+                    setState(() {
+                      _hmo = o;
+                      _result = null;
+                      _error = null;
+                    });
+                    HmoService.warmUp(o.id);
+                  },
           ),
           if (!HmoService.isConfigured(_hmo.id)) ...[
             const SizedBox(height: 8),
             _errorBox(
-              'The ${_hmo.id.toUpperCase()} login is not configured in this '
-              'build of the app, so ${_hmo.id.toUpperCase()} checks will not work.',
+              _hmo.id == 'all'
+                  ? 'No HMO login is configured in this build of the app, '
+                        'so HMO checks will not work.'
+                  : 'The ${_hmo.id.toUpperCase()} login is not configured '
+                        'in this build of the app, so '
+                        '${_hmo.id.toUpperCase()} checks will not work.',
             ),
           ],
           const SizedBox(height: 12),
@@ -131,7 +152,11 @@ class _HmoCheckScreenState extends State<HmoCheckScreen> {
                     )
                   : const Icon(Icons.search),
               label: Text(
-                _busy ? 'Checking ${_hmo.id.toUpperCase()}…' : 'Search',
+                _busy
+                    ? (_hmo.id == 'all'
+                          ? 'Checking all HMOs…'
+                          : 'Checking ${_hmo.id.toUpperCase()}…')
+                    : 'Search',
               ),
             ),
           ),
@@ -152,9 +177,45 @@ class _HmoCheckScreenState extends State<HmoCheckScreen> {
     child: Text(msg, style: const TextStyle(color: _red)),
   );
 
+  String _checkedLabel(HmoLookupResult r) {
+    final at = r.checkedAt;
+    if (at == null) return '';
+    final hh = at.hour.toString().padLeft(2, '0');
+    final mm = at.minute.toString().padLeft(2, '0');
+    return 'Checked $hh:$mm${r.fromCache ? ' · saved result' : ''}';
+  }
+
+  Widget _checkedRow(HmoLookupResult r) => Row(
+    children: [
+      if (r.checkedAt != null)
+        Text(
+          _checkedLabel(r),
+          style: const TextStyle(color: _stone500, fontSize: 12),
+        ),
+      const Spacer(),
+      TextButton.icon(
+        onPressed: _busy ? null : () => _search(forceRefresh: true),
+        icon: const Icon(Icons.refresh, size: 16),
+        label: const Text('Refresh'),
+        style: TextButton.styleFrom(
+          foregroundColor: _stone500,
+          visualDensity: VisualDensity.compact,
+        ),
+      ),
+    ],
+  );
+
   List<Widget> _results(HmoLookupResult r) {
     if (r.results.isEmpty) {
       return [
+        _checkedRow(r),
+        if (r.notice != null) ...[
+          Text(
+            r.notice!,
+            style: const TextStyle(color: _stone500, fontSize: 12),
+          ),
+          const SizedBox(height: 4),
+        ],
         Text(
           r.message ?? 'No match found.',
           style: const TextStyle(color: _stone500),
@@ -164,6 +225,7 @@ class _HmoCheckScreenState extends State<HmoCheckScreen> {
     final families = r.families;
     final shown = r.results.length;
     return [
+      _checkedRow(r),
       Text(
         r.total > shown
             ? 'Showing $shown of ${r.total} matches. Narrow the search to see others.'
@@ -184,11 +246,12 @@ class _HmoCheckScreenState extends State<HmoCheckScreen> {
   Widget _group(HmoLookupResult r, HmoFamily f) {
     final people = f.everyone;
     final principal = f.principal;
+    final memberHmo = people.first.hmo;
     final header = people.length > 1
-        ? (r.hmo == 'phml'
+        ? (memberHmo == 'phml'
               ? 'NHIS no. ${f.id} · ${people.length} people'
               : 'Family ${f.id} · ${people.length} people')
-        : '${_idLabel(r.hmo)} ${people.single.memberId}';
+        : '${_idLabel(memberHmo)} ${people.single.memberId}';
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       clipBehavior: Clip.antiAlias,
@@ -202,9 +265,16 @@ class _HmoCheckScreenState extends State<HmoCheckScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             color: _stoneBg,
-            child: Text(
-              header,
-              style: const TextStyle(fontWeight: FontWeight.w600),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    header,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                if (r.hmo == 'all') _hmoTag(memberHmo),
+              ],
             ),
           ),
           if (principal != null) ...[
@@ -447,6 +517,28 @@ class _HmoCheckScreenState extends State<HmoCheckScreen> {
       ),
     );
   }
+
+  /// Which HMO a result came from, shown on 'All HMOs' searches.
+  Widget _hmoTag(String hmo) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    decoration: BoxDecoration(
+      color: _stone200,
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: Text(
+      switch (hmo) {
+        'tht' => 'THT',
+        'phml' => 'PHML',
+        'hygeia' => 'Hygeia',
+        _ => hmo.toUpperCase(),
+      },
+      style: const TextStyle(
+        color: _stone900,
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
 
   Widget _statusChip(String status) {
     final (bg, fg, label) = switch (status) {

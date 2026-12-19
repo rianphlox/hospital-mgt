@@ -46,6 +46,18 @@ class HmoRegistry {
 
   static final Map<String, _Cached> _sessions = {};
 
+  /// Start logging in to [hmo] now, so the first search does not have to
+  /// wait for the login. Fire-and-forget: errors are ignored (the search
+  /// itself will surface them), and an unconfigured or unknown HMO is a
+  /// no-op. Reuses the session cache, so warming up twice is free.
+  static void warmUp(String hmo) {
+    final c = clients[hmo];
+    if (c == null) return;
+    final creds = credentialsFor(hmo);
+    if (!creds.isComplete) return;
+    _session(c, creds).then((_) {}, onError: (Object _) {});
+  }
+
   static void clearSessions() => _sessions.clear();
 
   static Future<Object> _session(HmoClient c, HmoCredentials creds) {

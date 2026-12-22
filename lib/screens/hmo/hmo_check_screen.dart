@@ -63,6 +63,9 @@ class _HmoCheckScreenState extends State<HmoCheckScreen> {
         hmo: _hmo.id,
         query: q,
         forceRefresh: forceRefresh,
+        onPartial: (partial) {
+          if (mounted) setState(() => _result = partial);
+        },
       );
       if (!mounted) return;
       setState(() => _result = r);

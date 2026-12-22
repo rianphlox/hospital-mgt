@@ -103,6 +103,7 @@ class HmoService {
     required String hmo,
     required String query,
     bool forceRefresh = false,
+    void Function(HmoLookupResult partial)? onPartial,
   }) async {
     final q = query.trim();
     if (q.length < 2) {
@@ -114,7 +115,7 @@ class HmoService {
       if (cached != null) return cached;
     }
     final result = hmo == 'all'
-        ? await _lookupAll(q)
+        ? await _lookupAll(q, onPartial)
         : await _lookupOne(hmo, q);
     _cache.put(key, result);
     return result;
@@ -123,7 +124,10 @@ class HmoService {
   /// Every configured HMO at once. One portal failing never hides the
   /// others: the failure is noted above the results, and the lookup only
   /// errors when every HMO failed.
-  static Future<HmoLookupResult> _lookupAll(String q) async {
+  static Future<HmoLookupResult> _lookupAll(
+    String q,
+    void Function(HmoLookupResult partial)? onPartial,
+  ) async {
     final ids = configuredHmos;
     if (ids.isEmpty) {
       throw const HmoLookupException(
@@ -131,10 +135,25 @@ class HmoService {
         'builds the app to add one.',
       );
     }
+    final found = <HmoLookupResult>[];
     final outcomes = await Future.wait([
       for (final id in ids)
         _lookupOne(id, q).then<Object>(
-          (r) => r,
+          (r) {
+            // Show matches as each portal answers.
+            if (r.results.isNotEmpty) {
+              found.add(r);
+              onPartial?.call(
+                HmoLookupResult.mergeAll(
+                  List.of(found),
+                  failures: const [],
+                  emptyMessage: '',
+                  checkedAt: DateTime.now(),
+                ),
+              );
+            }
+            return r;
+          },
           onError: (Object e) => e,
         ),
     ]);

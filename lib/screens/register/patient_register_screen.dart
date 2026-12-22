@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../utils/patient_register_utils.dart';
 import '../../models/register_patient_models.dart';
 import '../../models/user_models.dart';
 import '../../services/patient_register_service.dart';
@@ -48,7 +49,57 @@ class _PatientRegisterScreenState extends State<PatientRegisterScreen> {
     super.dispose();
   }
 
-  void _onQueryChanged(String _) {
+  Future<void> _backfillYears() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Fill missing register years?'),
+        content: const Text(
+          'Updates old records once so searches can be faster. '
+          'Export a backup first.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Run'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Updating records...')),
+    );
+    try {
+      final r = await PatientRegisterService.backfillRegisterYears();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Updated ${r.updated}, skipped ${r.skipped}.'),
+        ),
+      );
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Update failed: $e')));
+    }
+  }
+
+  /// Narrows the rows already on screen at once, while the full search
+  /// is still on its way.
+  void _previewMatches(String text) {
+    if (text.isEmpty) return;
+    final matches = _mode == RegisterSearchMode.cardNumber
+        ? PatientRegisterService.filterByCardNumber(_results, text)
+        : _results.where((p) => nameMatchesQuery(p.name, text)).toList();
+    // Keep the old rows rather than flash "no results" too early.
+    if (matches.isNotEmpty) setState(() => _results = matches);
+  }
+
+  void _onQueryChanged(String value) {
+    _previewMatches(value.trim());
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 200), _runSearch);
   }
@@ -171,6 +222,12 @@ class _PatientRegisterScreenState extends State<PatientRegisterScreen> {
         foregroundColor: const Color(0xFF1C1917),
         elevation: 0,
         actions: [
+          if (_isAdmin)
+            IconButton(
+              tooltip: 'Fill missing register years',
+              icon: const Icon(Icons.event_repeat),
+              onPressed: _backfillYears,
+            ),
           if (_isAdmin)
             IconButton(
               tooltip: 'Import patients',

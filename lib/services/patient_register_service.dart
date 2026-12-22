@@ -405,6 +405,41 @@ class PatientRegisterService {
     return results.take(limit).toList();
   }
 
+  /// One-off migration: stores registerYear on old records that lack it,
+  /// using the same year the app already shows for them. Safe to run
+  /// again. Returns how many were updated and how many were skipped
+  /// because they have nothing to work the year out from.
+  static Future<({int updated, int skipped})> backfillRegisterYears() async {
+    final snapshot = await _collection.get(
+      const GetOptions(source: Source.server),
+    );
+    final pending =
+        <(DocumentReference<Map<String, dynamic>>, int)>[];
+    var skipped = 0;
+    for (final doc in snapshot.docs) {
+      final data = doc.data();
+      if (data['registerYear'] is int) continue;
+      if (data['registerYear'] == null &&
+          data['year'] == null &&
+          data['visitDate'] == null &&
+          data['createdAt'] == null) {
+        skipped++;
+        continue;
+      }
+      final year = RegisterPatient.fromJson(data, doc.id).registerYear;
+      pending.add((doc.reference, year));
+    }
+    for (var i = 0; i < pending.length; i += 400) {
+      final batch = _collection.firestore.batch();
+      for (final (ref, year) in pending.skip(i).take(400)) {
+        batch.update(ref, {'registerYear': year});
+      }
+      await batch.commit();
+    }
+    _cachedYears = null;
+    return (updated: pending.length, skipped: skipped);
+  }
+
   static Future<int> countPatients() async {
     try {
       final aggregate = await _collection.count().get();

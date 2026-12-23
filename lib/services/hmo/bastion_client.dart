@@ -43,16 +43,23 @@ class BastionBenefit {
 /// eligibility page is loaded to confirm the session really works.
 ///
 /// Verification is Care Authorization > Eligibility and Authorization
-/// (/admin/authorization/get_member_for_authorization.html): request type
-/// '1' (New Authorization), search by Member ID or Member Name. A numeric
-/// query searches by member ID, anything else by name. The exact names of
-/// the two select fields are not known, so the form sends the plausible
-/// aliases together; the portal ignores the ones it does not use.
+/// (/admin/authorization/get_member_for_authorization.html), search by
+/// Member ID or Member Name; a numeric query searches by member ID,
+/// anything else by name.
 ///
-/// Results are an HTML table: S.No | Member Photo | Member Name |
-/// Member ID | Date Of Birth | Corporate Name | Payer | Relation |
-/// Active (Yes/No) | Benefit Summary link. For the first few matches the
-/// benefit summary is also fetched for the plan, policy dates and limits.
+/// Primary search is the portal's own AJAX endpoint, verified in its
+/// public JS (admin/js/erx_main.js, get_memberss_dtls): POST
+/// search_memberss_dtls.html (relative to the eligibility page) with
+/// stext/stype, answering JSON [{success, member_dtls: [{mm_name,
+/// mm_member_id, fathers_name, grandfathers_name, family_name, mm_dob,
+/// group_name, ms_id}]}]; success 0 means "Member not found or coverage
+/// has expired", so a returned member is eligible. If that answer cannot
+/// be read, search falls back to posting the eligibility form itself
+/// (request type '1' New Authorization, search_text; select names sent
+/// under plausible aliases) and parsing its HTML table: S.No | Member
+/// Photo | Member Name | Member ID | Date Of Birth | Corporate Name |
+/// Payer | Relation | Active (Yes/No) | Benefit Summary link, fetching
+/// the benefit summary for the first few matches.
 class BastionClient implements HmoClient {
   static const defaultBase = 'https://portal.bastionhmo.com';
 
@@ -95,6 +102,65 @@ class BastionClient implements HmoClient {
       'search_by': type,
       'search_text': q,
     };
+  }
+
+  /// The portal AJAX search payload (see class doc).
+  static Map<String, String> ajaxForm(String query) {
+    final q = query.trim();
+    return {
+      'stext': q,
+      'stype': isMemberIdQuery(q) ? 'member_id' : 'member_name',
+    };
+  }
+
+  static const _ajaxSearchPath =
+      '/admin/authorization/search_memberss_dtls.html';
+
+  /// Members from the AJAX JSON answer, or null when [body] is not that
+  /// answer (caller then falls back to the HTML form). An empty list is a
+  /// real "not found / coverage expired" answer.
+  static List<HmoMember>? parseAjaxResults(String body) {
+    final data = tryJson(body);
+    final groups = data is List ? data : (data is Map ? [data] : null);
+    if (groups == null) return null;
+    final members = <HmoMember>[];
+    var sawShape = false;
+    for (final g in groups) {
+      if (g is! Map) continue;
+      if (!g.containsKey('success') && !g.containsKey('member_dtls')) {
+        continue;
+      }
+      sawShape = true;
+      if (str(g['success']) == '0') continue;
+      final details = g['member_dtls'];
+      if (details is! List) continue;
+      for (final item in details) {
+        if (item is! Map) continue;
+        final row = item.map((k, v) => MapEntry(k.toString(), v));
+        final memberId = cleanValue(pick(row, ['mm_member_id', 'member_id']));
+        if (memberId == null) continue;
+        final nameParts = uniqueValues([
+          cleanValue(row['mm_name']),
+          cleanValue(row['fathers_name']),
+          cleanValue(row['grandfathers_name']),
+          cleanValue(row['family_name']),
+        ]);
+        if (nameParts.isEmpty) continue;
+        final corporate = cleanValue(row['group_name']);
+        members.add(
+          HmoMember(
+            hmo: 'bastion',
+            memberId: memberId.replaceAll(RegExp(r'\s+'), ''),
+            name: titleCase(nameParts.join(' ')),
+            dateOfBirth: toDdMmYyyy(str(row['mm_dob'])),
+            status: 'eligible',
+            familyId: memberId.replaceAll(RegExp(r'\s+'), ''),
+            employer: corporate == null ? null : titleCase(corporate),
+          ),
+        );
+      }
+    }
+    return sawShape ? members : null;
   }
 
   static bool _looksLikeLoginPage(String body) {
@@ -154,6 +220,29 @@ class BastionClient implements HmoClient {
   @override
   Future<HmoSearchResult> search(Object session, String query) async {
     final s = session as _BastionSession;
+    // Primary: the portal's AJAX search. Only an unreadable answer (not a
+    // real empty result) falls through to the HTML form below.
+    try {
+      final ajax = await s.http.request(
+        'POST',
+        '$base$_ajaxSearchPath',
+        form: ajaxForm(query),
+        headers: {..._ajax, 'Referer': '$base$_eligibilityPath'},
+      );
+      if (ajax.status == 401 || ajax.status == 403) {
+        throw const HmoSessionExpired('Bastion Health');
+      }
+      if (ajax.status < 400 && !_looksLikeLoginPage(ajax.body)) {
+        final members = parseAjaxResults(ajax.body);
+        if (members != null) return HmoSearchResult(members);
+      } else if (_looksLikeLoginPage(ajax.body)) {
+        throw const HmoSessionExpired('Bastion Health');
+      }
+    } on HmoSessionExpired {
+      rethrow;
+    } catch (_) {
+      // Network/parse trouble on the AJAX route: try the form route.
+    }
     final r = await s.http.request(
       'POST',
       '$base$_eligibilityPath',

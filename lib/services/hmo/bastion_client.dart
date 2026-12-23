@@ -16,22 +16,56 @@ class BastionSearchRow {
   const BastionSearchRow(this.member, this.summaryPath);
 }
 
-/// What the benefit-summary page adds to a member: plan, policy dates and
-/// label -> value details (annual limit, remaining balance, network, ...).
+/// What the member-summary page adds to a member: the same details the
+/// other HMOs return (sex, phone, email, address, plan, cover dates)
+/// plus label -> value extras (annual limit, remaining balance,
+/// network, ...). National ID / NIN are deliberately never carried.
 class BastionBenefit {
+  final String? sex;
+  final String? dateOfBirth;
+  final String? relationship;
   final String? plan;
+
+  /// 'eligible' / 'not eligible' from "Status of Member", when shown.
+  final String? status;
   final String? coverStarts;
   final String? coverEnds;
+  final List<String> phones;
+  final List<String> emails;
+  final String? address;
+  final String? employer;
+  final String? primaryProvider;
   final Map<String, String> extra;
   const BastionBenefit({
+    this.sex,
+    this.dateOfBirth,
+    this.relationship,
     this.plan,
+    this.status,
     this.coverStarts,
     this.coverEnds,
+    this.phones = const [],
+    this.emails = const [],
+    this.address,
+    this.employer,
+    this.primaryProvider,
     this.extra = const {},
   });
 
   bool get isEmpty =>
-      plan == null && coverStarts == null && coverEnds == null && extra.isEmpty;
+      sex == null &&
+      dateOfBirth == null &&
+      relationship == null &&
+      plan == null &&
+      status == null &&
+      coverStarts == null &&
+      coverEnds == null &&
+      phones.isEmpty &&
+      emails.isEmpty &&
+      address == null &&
+      employer == null &&
+      primaryProvider == null &&
+      extra.isEmpty;
 }
 
 /// Bastion Health, on its provider portal (portal.bastionhmo.com).
@@ -331,40 +365,67 @@ class BastionClient implements HmoClient {
     return toDdMmYyyy(s);
   }
 
-  /// Label -> value pairs from a summary page: two-cell table rows and
-  /// definition lists. Keys keep the portal's wording, cleaned.
+  /// Label -> value pairs from a summary page. The portal lays Personal /
+  /// Address / Policy Details out as rows of label/value cell pairs —
+  /// usually three pairs (six cells) per row, sometimes one or two.
+  /// Wider rows are data tables (authorizations, claims, benefit limits),
+  /// whose cells are not labels and values, so they are skipped. First
+  /// occurrence of a label wins (the current Policy Details come before
+  /// the OLD Policy Details), except Address: the Personal Details copy
+  /// is often a placeholder ("My residential address") and the real one
+  /// is under Address Details, so a longer later value replaces it.
+  /// Keys keep the portal's wording, cleaned.
   static Map<String, String> labelValues(String html) {
+    final cleaned = html
+        .replaceAll(RegExp(r'<!--.*?-->', dotAll: true), ' ')
+        .replaceAll(
+          RegExp(
+            r'<(script|style)\b[^>]*>.*?</\1>',
+            caseSensitive: false,
+            dotAll: true,
+          ),
+          ' ',
+        );
     final out = <String, String>{};
     void add(String label, String value) {
       final k = cleanText(label).replaceAll(RegExp(r'[:：]\s*$'), '');
       final v = cleanValue(value);
       if (k.isEmpty || k.length > 60 || v == null) return;
-      out.putIfAbsent(k, () => v);
+      final existing = out[k];
+      if (existing == null) {
+        out[k] = v;
+      } else if (k.toLowerCase() == 'address' && v.length > existing.length) {
+        out[k] = v;
+      }
     }
 
     for (final rowMatch in RegExp(
       r'<tr\b[^>]*>(.*?)</tr>',
       caseSensitive: false,
       dotAll: true,
-    ).allMatches(html)) {
-      final cells = [
-        ..._cellsOf(rowMatch[1]!, 'th'),
-        ..._cellsOf(rowMatch[1]!, 'td'),
-      ];
-      // A label/value row has exactly two cells; wider rows are tables of
-      // benefits, whose first two cells are not a label and its value.
+    ).allMatches(cleaned)) {
       final tds = _cellsOf(rowMatch[1]!, 'td');
-      final pair = tds.length == 2
-          ? tds
-          : (cells.length == 2 ? cells : const <String>[]);
-      if (pair.length == 2) add(_cellText(pair[0]), _cellText(pair[1]));
+      if (tds.length != 2 && tds.length != 4 && tds.length != 6) continue;
+      for (var i = 0; i + 1 < tds.length; i += 2) {
+        add(_cellText(tds[i]), _cellText(tds[i + 1]));
+      }
     }
-    final terms = _cellsOf(html, 'dt');
-    final defs = _cellsOf(html, 'dd');
+    final terms = _cellsOf(cleaned, 'dt');
+    final defs = _cellsOf(cleaned, 'dd');
     for (var i = 0; i < terms.length && i < defs.length; i++) {
       add(_cellText(terms[i]), _cellText(defs[i]));
     }
     return out;
+  }
+
+  /// Value for an exact label (case-insensitive), or null.
+  static String? _exact(Map<String, String> pairs, List<String> labels) {
+    for (final label in labels) {
+      for (final e in pairs.entries) {
+        if (e.key.toLowerCase() == label) return e.value;
+      }
+    }
+    return null;
   }
 
   static String? _pick(Map<String, String> pairs, List<String> needles) {
@@ -376,70 +437,150 @@ class BastionClient implements HmoClient {
     return null;
   }
 
-  /// Plan, policy dates and limits from view_member_summary.html. Unknown
+  /// Personal, address and policy details from view_member_summary.html,
+  /// mapped onto the same fields the other HMO clients fill. Unknown
   /// labels are ignored rather than shown raw, so portal layout changes
   /// degrade to the plain eligibility row instead of garbled details.
+  /// National ID / NIN / policy number are never carried over.
   static BastionBenefit parseBenefitSummary(String html) {
     final pairs = labelValues(html);
     if (pairs.isEmpty) return const BastionBenefit();
-    final plan = cleanValue(
-      _pick(pairs, ['plan name', 'plan', 'package', 'scheme']),
-    );
+
+    String? exact(List<String> labels) => cleanValue(_exact(pairs, labels));
+    String? pick(List<String> needles) => cleanValue(_pick(pairs, needles));
+
+    final sex = exact(['gender', 'sex']);
+    final relation = exact(['relation', 'relationship']);
+    final isSelf =
+        relation != null &&
+        const {'self', 'principal'}.contains(relation.toLowerCase());
+    final memberStatus = exact(['status of member', 'member status']);
+    final statusText = memberStatus?.toLowerCase() ?? '';
+    final status = statusText.isEmpty
+        ? null
+        : (statusText.contains('inactive') ||
+                  statusText.contains('not active') ||
+                  statusText.contains('expired') ||
+                  statusText.contains('deleted')
+              ? 'not eligible'
+              : statusText.contains('active')
+              ? 'eligible'
+              : null);
+    final plan = exact(['plan name']) ?? pick(['plan', 'package', 'scheme']);
+    // The member's own cover dates, not the policy's.
     final starts = benefitDate(
-      _pick(pairs, [
-        'policy start',
-        'start date',
-        'effective date',
-        'commencement',
-        'valid from',
-      ]),
+      exact(['member effective date']) ??
+          pick([
+            'policy effective date',
+            'policy start',
+            'start date',
+            'effective date',
+            'commencement',
+            'valid from',
+          ]),
     );
     final ends = benefitDate(
-      _pick(pairs, [
-        'policy end',
-        'end date',
-        'expiry',
-        'expiration',
-        'valid to',
-        'valid till',
-        'renewal date',
-      ]),
+      exact(['member end date']) ??
+          pick([
+            'policy end date',
+            'policy end',
+            'end date',
+            'expiry',
+            'expiration',
+            'valid to',
+            'valid till',
+            'renewal date',
+          ]),
     );
+    final city = exact(['city']);
+    var address = exact(['address']);
+    if (address != null &&
+        address.toLowerCase().contains('my residential address')) {
+      address = null;
+    }
+    if (address != null &&
+        city != null &&
+        !address.toLowerCase().contains(city.toLowerCase())) {
+      address = '$address, $city';
+    }
+    final employer = exact(['policy holder', 'corporate name', 'employer']);
+    final provider = exact([
+      'primary provider',
+      'primary hospital',
+      'hospital',
+      'provider',
+      'hcp',
+    ]);
+
     final extra = <String, String>{};
-    void keep(String label, List<String> needles) {
-      final v = cleanValue(_pick(pairs, needles));
+    void keep(String label, String? value) {
+      final v = cleanValue(value);
       if (v != null) extra[label] = v;
     }
 
-    keep('Annual limit', ['annual limit', 'total limit', 'benefit limit']);
-    keep('Remaining', [
-      'remaining',
-      'balance',
-      'available limit',
-      'limit left',
-    ]);
-    keep('Used', ['utilised', 'utilized', 'amount used', 'claims paid']);
-    keep('Network', ['network', 'provider network', 'hospital category']);
-    keep('Policy status', ['policy status', 'member status', 'status']);
+    keep(
+      'Annual limit',
+      exact(['annual limit']) ?? pick(['total limit', 'benefit limit']),
+    );
+    keep(
+      'Remaining',
+      exact(['remaining balance']) ??
+          pick(['remaining', 'available limit', 'limit left']),
+    );
+    keep('Used', pick(['utilised', 'utilized', 'amount used', 'claims paid']));
+    final network = exact(['network']);
+    keep('Network', network == null ? null : titleCase(network));
+    keep('Policy type', exact(['policy type']));
+    keep('Age', exact(['age']));
+    keep('Marital status', exact(['marital status']));
+    keep('Location', exact(['location']));
+    keep('Class of hospitalization', exact(['class of hospitalization']));
+    keep('Pre-existing condition', exact(['pre-existing condition']));
+    keep('Genotype', exact(['genotype']));
+    keep('Blood group', exact(['blood group']));
+    if (status == null) {
+      keep('Policy status', pick(['policy status', 'status']));
+    }
     return BastionBenefit(
+      sex: sex == null ? null : titleCase(sex),
+      dateOfBirth: benefitDate(exact(['dob', 'date of birth'])),
+      relationship: relation == null
+          ? null
+          : (isSelf ? 'Principal' : titleCase(relation)),
       plan: plan == null ? null : titleCase(plan),
+      status: status,
       coverStarts: starts,
       coverEnds: ends,
+      phones: uniqueValues([
+        cleanPhone(exact(['phone no.', 'phone no', 'phone', 'mobile'])),
+        cleanPhone(
+          exact(['alternate phone', 'phone 2', 'other phone', 'telephone']),
+        ),
+      ]),
+      emails: uniqueValues([
+        cleanEmail(exact(['e-mail', 'email', 'email address'])),
+      ]),
+      address: address,
+      employer: employer == null ? null : titleCase(employer),
+      primaryProvider: provider == null ? null : titleCase(provider),
       extra: extra,
     );
   }
 
-  /// [member] with the benefit-summary details folded in.
+  /// [member] with the member-summary details folded in. Summary values
+  /// win where the eligibility row has nothing (sex, phone, ...); the
+  /// row's own name/ID/status stand unless the summary contradicts the
+  /// status (e.g. member since expired).
   static HmoMember withBenefit(HmoMember member, BastionBenefit benefit) =>
       HmoMember(
         hmo: member.hmo,
         memberId: member.memberId,
         name: member.name,
-        sex: member.sex,
-        dateOfBirth: member.dateOfBirth,
-        relationship: member.relationship,
+        sex: benefit.sex ?? member.sex,
+        dateOfBirth: benefit.dateOfBirth ?? member.dateOfBirth,
+        relationship: benefit.relationship ?? member.relationship,
         plan: benefit.plan ?? member.plan,
-        status: member.status,
+        status: benefit.status ?? member.status,
         coverEnds: benefit.coverEnds ?? member.coverEnds,
         notes: member.notes,
         photoUrl: member.photoUrl,
@@ -447,11 +588,11 @@ class BastionClient implements HmoClient {
         photoBytes: member.photoBytes,
         familyId: member.familyId,
         dependantNo: member.dependantNo,
-        phones: member.phones,
-        emails: member.emails,
-        address: member.address,
-        employer: member.employer,
-        primaryProvider: member.primaryProvider,
+        phones: benefit.phones.isNotEmpty ? benefit.phones : member.phones,
+        emails: benefit.emails.isNotEmpty ? benefit.emails : member.emails,
+        address: benefit.address ?? member.address,
+        employer: benefit.employer ?? member.employer,
+        primaryProvider: benefit.primaryProvider ?? member.primaryProvider,
         coverStarts: benefit.coverStarts ?? member.coverStarts,
         extra: {...member.extra, ...benefit.extra},
       );

@@ -41,16 +41,69 @@ const _resultsHtml = '''
 </body></html>
 ''';
 
+// Sanitized fixture in the live summary layout: rows of three
+// label/value pairs (Personal / Address / Policy Details).
 const _summaryHtml = '''
 <html><body>
 <table>
-  <tr><td>Plan Name</td><td>FLEXICARE CLASSIC</td></tr>
-  <tr><td>Annual Limit</td><td>900,000</td></tr>
-  <tr><td>Remaining Balance</td><td>850,000</td></tr>
-  <tr><td>Policy Start Date</td><td>01-Jan-2026</td></tr>
-  <tr><td>Policy End Date</td><td>2026-12-31</td></tr>
-  <tr><td>Network</td><td>Classic Network</td></tr>
-  <tr><td>Status</td><td>Active</td></tr>
+  <tr><th colspan="6">Personal Details</th></tr>
+  <tr>
+    <td>Name</td><td>EXAMPLE PERSON</td>
+    <td>Policy Holder</td><td>Example Ltd</td>
+    <td>Member ID</td><td>100000001</td>
+  </tr>
+  <tr>
+    <td>Phone No.</td><td>08030000000</td>
+    <td>Gender</td><td>Female</td>
+    <td>DOB</td><td>15/01/1990</td>
+  </tr>
+  <tr>
+    <td>Age</td><td>36</td>
+    <td>E-mail</td><td>person@example.com</td>
+    <td>National ID</td><td>12345678901</td>
+  </tr>
+  <tr>
+    <td>Relation</td><td>Self</td>
+    <td>Class of Hospitalization</td><td></td>
+    <td>Network</td><td>SMART NETWORK</td>
+  </tr>
+  <tr>
+    <td>NIN Number</td><td>98765432109</td>
+    <td>Location</td><td>Example Town</td>
+    <td>Status of Member</td><td>Member Is Active</td>
+  </tr>
+  <tr><td>Address</td><td colspan="5">My residential address</td></tr>
+</table>
+<table>
+  <tr><th colspan="6">Address Details</th></tr>
+  <tr>
+    <td>Address</td><td>1 Example Street, Example City</td>
+    <td>City</td><td>Example City</td>
+    <td>Country</td><td>Nigeria</td>
+  </tr>
+</table>
+<table>
+  <tr><th colspan="6">Policy Details</th></tr>
+  <tr>
+    <td>Annual Limit</td><td>900,000.00</td>
+    <td>Remaining Balance</td><td>850,000.00</td>
+    <td></td><td></td>
+  </tr>
+  <tr>
+    <td>Policy Number</td><td>G-000-000</td>
+    <td>Policy Type</td><td>Corporate</td>
+    <td>Registration Date</td><td>02/06/2026</td>
+  </tr>
+  <tr>
+    <td>Policy Effective Date</td><td>16/03/2026</td>
+    <td>Policy End Date</td><td>12/03/2027</td>
+    <td>Plan Name</td><td>FLEXICARE CLASSIC</td>
+  </tr>
+  <tr>
+    <td>Member Effective Date</td><td>02/06/2026</td>
+    <td>Member End Date</td><td>12/03/2027</td>
+    <td>Marital Status</td><td>Married</td>
+  </tr>
 </table>
 <table>
   <tr><th>Benefit</th><th>Limit</th><th>Used</th></tr>
@@ -108,15 +161,32 @@ void main() {
     expect(BastionClient.parseSearchResults('<p>Welcome</p>'), isEmpty);
   });
 
-  test('benefit summary parses plan, dates and limits', () {
+  test('member summary parses personal, address and policy details', () {
     final benefit = BastionClient.parseBenefitSummary(_summaryHtml);
+    expect(benefit.sex, 'Female');
+    expect(benefit.dateOfBirth, '15/01/1990');
+    expect(benefit.relationship, 'Principal');
+    expect(benefit.status, 'eligible');
+    expect(benefit.phones, ['08030000000']);
+    expect(benefit.emails, ['person@example.com']);
+    // The real Address Details value, not the placeholder.
+    expect(benefit.address, '1 Example Street, Example City');
+    expect(benefit.employer, 'Example Ltd');
     expect(benefit.plan, 'Flexicare Classic');
-    expect(benefit.coverStarts, '01/01/2026');
-    expect(benefit.coverEnds, '31/12/2026');
-    expect(benefit.extra['Annual limit'], '900,000');
-    expect(benefit.extra['Remaining'], '850,000');
-    expect(benefit.extra['Network'], 'Classic Network');
-    expect(benefit.extra['Policy status'], 'Active');
+    // Member cover dates, not the policy's.
+    expect(benefit.coverStarts, '02/06/2026');
+    expect(benefit.coverEnds, '12/03/2027');
+    expect(benefit.extra['Annual limit'], '900,000.00');
+    expect(benefit.extra['Remaining'], '850,000.00');
+    expect(benefit.extra['Network'], 'Smart Network');
+    expect(benefit.extra['Policy type'], 'Corporate');
+    expect(benefit.extra['Age'], '36');
+    expect(benefit.extra['Marital status'], 'Married');
+    expect(benefit.extra['Location'], 'Example Town');
+    // National ID / NIN / policy number never carried over.
+    expect(benefit.extra.values, isNot(contains('12345678901')));
+    expect(benefit.extra.values, isNot(contains('98765432109')));
+    expect(benefit.extra.values, isNot(contains('G-000-000')));
     // The wide benefits table must not leak in as label/value pairs.
     expect(benefit.extra.values, isNot(contains('Outpatient')));
   });
@@ -128,9 +198,13 @@ void main() {
       BastionClient.parseBenefitSummary(_summaryHtml),
     );
     expect(merged.plan, 'Flexicare Classic');
-    expect(merged.coverStarts, '01/01/2026');
-    expect(merged.coverEnds, '31/12/2026');
-    expect(merged.extra['Annual limit'], '900,000');
+    expect(merged.sex, 'Female');
+    expect(merged.phones, ['08030000000']);
+    expect(merged.address, '1 Example Street, Example City');
+    expect(merged.coverStarts, '02/06/2026');
+    expect(merged.coverEnds, '12/03/2027');
+    expect(merged.extra['Annual limit'], '900,000.00');
+    expect(merged.extra['Remaining'], '850,000.00');
     expect(merged.status, 'eligible');
     expect(merged.hasDetails, isTrue);
   });

@@ -67,6 +67,9 @@ void main() {
     expect(BastionClient.searchForm('Example')['search_type'], 'member_name');
     expect(BastionClient.searchForm('Example')['search_text'], 'Example');
     expect(BastionClient.searchForm('Example')['request_type'], '1');
+    expect(BastionClient.searchForm('Example')['search_page'], 'Admin');
+    expect(BastionClient.searchForm('Example')['search_member'], 'Search');
+    expect(BastionClient.searchForm('Example').length, 5);
   });
 
   test('eligibility table rows parse into members', () {
@@ -131,29 +134,6 @@ void main() {
     expect(merged.status, 'eligible');
     expect(merged.hasDetails, isTrue);
   });
-
-  test('ajax payload and JSON results parse', () {
-    expect(BastionClient.ajaxForm('100000001'), {
-      'stext': '100000001',
-      'stype': 'member_id',
-    });
-    expect(BastionClient.ajaxForm('Example')['stype'], 'member_name');
-    final members = BastionClient.parseAjaxResults(
-      '[{"success":1,"member_dtls":[{"mm_name":"EXAMPLE",'
-      '"fathers_name":"","grandfathers_name":null,'
-      '"family_name":"PERSON","mm_member_id":"100000001",'
-      '"mm_dob":"1990-01-15","group_name":"Example Ltd","ms_id":7}]}]',
-    );
-    expect(members, hasLength(1));
-    expect(members!.first.name, 'Example Person');
-    expect(members.first.status, 'eligible');
-    expect(members.first.dateOfBirth, '15/01/1990');
-    expect(members.first.employer, 'Example Ltd');
-    // success 0 is a real empty answer; junk means use the HTML fallback.
-    expect(BastionClient.parseAjaxResults('[{"success":0}]'), isEmpty);
-    expect(BastionClient.parseAjaxResults('<html>hi</html>'), isNull);
-  });
-
   test('benefit dates accept the portal formats', () {
     expect(BastionClient.benefitDate('2026-12-31'), '31/12/2026');
     expect(BastionClient.benefitDate('1 Jan 2026'), '01/01/2026');

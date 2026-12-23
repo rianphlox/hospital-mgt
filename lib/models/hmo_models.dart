@@ -292,7 +292,7 @@ class HmoOption {
     HmoOption(
       'all',
       'All HMOs',
-      'Member ID, NHIS number or name — checks THT, PHML and Hygeia',
+      'Member ID, NHIS number or name — checks THT, PHML, Hygeia and Bastion',
     ),
     HmoOption(
       'tht',
@@ -301,5 +301,6 @@ class HmoOption {
     ),
     HmoOption('phml', 'PHML', 'NHIS number or name'),
     HmoOption('hygeia', 'Hygeia', 'Enrollee no. (1234567/0) or name'),
+    HmoOption('bastion', 'Bastion Health', 'Member ID or name'),
   ];
 }

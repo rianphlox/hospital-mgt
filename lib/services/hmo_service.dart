@@ -60,7 +60,7 @@ class HmoResultCache {
   void clear() => _entries.clear();
 }
 
-/// Looks patients up on the HMO provider portals (THT, PHML, Hygeia)
+/// Looks patients up on the HMO provider portals (THT, PHML, Hygeia, Bastion Health)
 /// directly from the app. The portal logins are compiled into the build
 /// with --dart-define-from-file (see lib/services/hmo/hmo_registry.dart).
 class HmoService {
@@ -96,7 +96,7 @@ class HmoService {
   static String _cacheKey(String hmo, String query) =>
       '$hmo:${query.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ')}';
 
-  /// Look [query] up on [hmo] ('tht', 'phml', 'hygeia', or 'all' to check
+  /// Look [query] up on [hmo] ('tht', 'phml', 'hygeia', 'bastion', or 'all' to check
   /// every configured HMO in parallel). A result checked in the last
   /// 10 minutes is returned instantly unless [forceRefresh] is set.
   static Future<HmoLookupResult> lookup({

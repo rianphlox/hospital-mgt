@@ -533,6 +533,7 @@ class _HmoCheckScreenState extends State<HmoCheckScreen> {
         'tht' => 'THT',
         'phml' => 'PHML',
         'hygeia' => 'Hygeia',
+        'bastion' => 'Bastion',
         _ => hmo.toUpperCase(),
       },
       style: const TextStyle(

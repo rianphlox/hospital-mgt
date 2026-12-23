@@ -1,3 +1,4 @@
+import 'bastion_client.dart';
 import 'hmo_client.dart';
 import 'hygeia_client.dart';
 import 'phml_client.dart';
@@ -6,7 +7,7 @@ import 'tht_client.dart';
 /// HMO credentials, compiled in at build time:
 ///   flutter build apk --dart-define-from-file=hmo_defines.json
 /// with keys THT_USER, THT_PASSWORD, PHML_EMAIL, PHML_PASSWORD,
-/// HYGEIA_USER, HYGEIA_PASSWORD.
+/// HYGEIA_USER, HYGEIA_PASSWORD, BASTION_USER, BASTION_PASSWORD.
 /// Keep that file outside the repo.
 const _thtUser = String.fromEnvironment('THT_USER');
 const _thtPassword = String.fromEnvironment('THT_PASSWORD');
@@ -14,6 +15,8 @@ const _phmlEmail = String.fromEnvironment('PHML_EMAIL');
 const _phmlPassword = String.fromEnvironment('PHML_PASSWORD');
 const _hygeiaUser = String.fromEnvironment('HYGEIA_USER');
 const _hygeiaPassword = String.fromEnvironment('HYGEIA_PASSWORD');
+const _bastionUser = String.fromEnvironment('BASTION_USER');
+const _bastionPassword = String.fromEnvironment('BASTION_PASSWORD');
 
 /// HMO clients plus the in-memory session cache.
 ///
@@ -27,7 +30,12 @@ class HmoRegistry {
   static const sessionTtl = Duration(minutes: 20);
 
   static final Map<String, HmoClient> clients = {
-    for (final c in <HmoClient>[ThtClient(), PhmlClient(), HygeiaClient()])
+    for (final c in <HmoClient>[
+      ThtClient(),
+      PhmlClient(),
+      HygeiaClient(),
+      BastionClient(),
+    ])
       c.id: c,
   };
 
@@ -39,6 +47,8 @@ class HmoRegistry {
         return const HmoCredentials(_phmlEmail, _phmlPassword);
       case 'hygeia':
         return const HmoCredentials(_hygeiaUser, _hygeiaPassword);
+      case 'bastion':
+        return const HmoCredentials(_bastionUser, _bastionPassword);
       default:
         return const HmoCredentials('', '');
     }

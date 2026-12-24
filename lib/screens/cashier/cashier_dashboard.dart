@@ -51,13 +51,13 @@ class _CashierBillingTabState extends State<CashierBillingTab> {
               const Text(
                 'Billing Dashboard',
                 style: TextStyle(
-                  fontSize: 36,
+                  fontSize: 28,
                   fontWeight: FontWeight.w900,
                   color: Colors.black,
                   letterSpacing: -1.0,
                 ),
               ),
-              const SizedBox(height: 32),
+              const SizedBox(height: 20),
 
               // Search bar
               Container(
@@ -88,7 +88,7 @@ class _CashierBillingTabState extends State<CashierBillingTab> {
                   ),
                 ),
               ),
-              const SizedBox(height: 32),
+              const SizedBox(height: 20),
 
               // Patients table
               Expanded(

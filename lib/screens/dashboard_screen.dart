@@ -45,7 +45,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           appBar: AppBar(
             backgroundColor: Colors.white,
             elevation: 0,
-            toolbarHeight: 80,
+            toolbarHeight: 64,
             titleSpacing: 16,
             automaticallyImplyLeading: false,
             title: Row(

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'services/firebase_service.dart';
+import 'services/hmo/hmo_trust.dart';
 import 'services/notification_service.dart' show firebaseMessagingBackgroundHandler;
 import 'providers/auth_provider.dart';
 import 'providers/data_provider.dart';
@@ -11,6 +12,9 @@ import 'screens/dashboard_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Older Android phones lack the Sectigo R46 / SSL.com 2022 roots that
+  // THT, Hygeia and PHML use. Trust the bundled copies as well.
+  installHmoTrust();
   await FirebaseService.initialize();
 
   // Initialize Firebase Messaging background handler

@@ -72,8 +72,8 @@ flutter:
 
   # Application assets (images, fonts, etc.)
   assets:
-    - assets/images/              # Hospital logos and UI assets
     - assets/fonts/               # Custom fonts for PDF generation
+    - assets/certs/               # Extra TLS roots for the HMO portals
 
   # Custom fonts can be added here for branding
   # fonts:

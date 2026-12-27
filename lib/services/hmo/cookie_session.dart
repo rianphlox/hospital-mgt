@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'hmo_trust.dart';
+
 /// The answer to one [CookieSession.request].
 class SessionResponse {
   final int status;
@@ -24,7 +26,8 @@ class CookieSession {
   static const _maxRedirects = 5;
   static const _timeout = Duration(seconds: 25);
 
-  HttpClient _client = HttpClient()..connectionTimeout = _timeout;
+  HttpClient _client = HttpClient(context: hmoSecurityContext())
+    ..connectionTimeout = _timeout;
 
   /// host -> cookie name -> value. Paths and expiry are ignored; fine for one
   /// portal per session.
@@ -89,7 +92,8 @@ class CookieSession {
       );
     } on HttpException {
       _client.close(force: true);
-      _client = HttpClient()..connectionTimeout = _timeout;
+      _client = HttpClient(context: hmoSecurityContext())
+        ..connectionTimeout = _timeout;
       return await _request(
         method,
         url,

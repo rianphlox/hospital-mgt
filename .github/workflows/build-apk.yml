@@ -27,9 +27,22 @@ jobs:
           channel: stable
           flutter-version: 3.35.7
 
+      - name: Write HMO logins
+        env:
+          THT_USER: ${{ secrets.THT_USER }}
+          THT_PASSWORD: ${{ secrets.THT_PASSWORD }}
+          PHML_EMAIL: ${{ secrets.PHML_EMAIL }}
+          PHML_PASSWORD: ${{ secrets.PHML_PASSWORD }}
+          HYGEIA_USER: ${{ secrets.HYGEIA_USER }}
+          HYGEIA_PASSWORD: ${{ secrets.HYGEIA_PASSWORD }}
+          BASTION_USER: ${{ secrets.BASTION_USER }}
+          BASTION_PASSWORD: ${{ secrets.BASTION_PASSWORD }}
+        run: |
+          jq -n '{THT_USER: env.THT_USER, THT_PASSWORD: env.THT_PASSWORD, PHML_EMAIL: env.PHML_EMAIL, PHML_PASSWORD: env.PHML_PASSWORD, HYGEIA_USER: env.HYGEIA_USER, HYGEIA_PASSWORD: env.HYGEIA_PASSWORD, BASTION_USER: env.BASTION_USER, BASTION_PASSWORD: env.BASTION_PASSWORD}' > "$RUNNER_TEMP/hmo_defines.json"
+
       - run: flutter pub get
 
-      - run: flutter build apk --release --split-per-abi
+      - run: flutter build apk --release --split-per-abi --dart-define-from-file=$RUNNER_TEMP/hmo_defines.json
 
       - uses: actions/upload-artifact@v4
         with:

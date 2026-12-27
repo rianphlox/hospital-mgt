@@ -9,8 +9,7 @@ import 'hmo_format.dart';
 /// signed in with the ASP.NET_SessionId cookie. A failed login sends the
 /// login form back. Eligibility is a JSON GET by enrollee ID.
 class ThtClient implements HmoClient {
-  static const defaultBase =
-      'https://totalhealthtrust.tangerine.africa/portal';
+  static const defaultBase = 'https://totalhealthtrust.tangerine.africa/portal';
 
   final String base;
   ThtClient({this.base = defaultBase});
@@ -382,8 +381,22 @@ class ThtClient implements HmoClient {
     }
     words.sort((a, b) => b.length.compareTo(a.length));
 
+    HmoPortalError? tooMany;
+    var anyAnswered = false;
     for (final w in words.take(3)) {
-      final rows = await _searchMembers(s, 'lastname', w);
+      final List<Map<String, dynamic>> rows;
+      try {
+        rows = await _searchMembers(s, 'lastname', w);
+      } on HmoPortalError catch (e) {
+        // A common word (e.g. "DAVID") makes the portal answer with an
+        // error because too many members match. Try the other words.
+        if (e.message.contains('too many')) {
+          tooMany = e;
+          continue;
+        }
+        rethrow;
+      }
+      anyAnswered = true;
       final matches = [
         for (final row in rows)
           if (words.every(_fullName(row).contains)) row,
@@ -404,6 +417,7 @@ class ThtClient implements HmoClient {
         );
       }
     }
+    if (!anyAnswered && tooMany != null) throw tooMany;
     return const HmoSearchResult([]);
   }
 }

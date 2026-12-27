@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import '../models/hmo_models.dart';
@@ -138,24 +139,21 @@ class HmoService {
     final found = <HmoLookupResult>[];
     final outcomes = await Future.wait([
       for (final id in ids)
-        _lookupOne(id, q).then<Object>(
-          (r) {
-            // Show matches as each portal answers.
-            if (r.results.isNotEmpty) {
-              found.add(r);
-              onPartial?.call(
-                HmoLookupResult.mergeAll(
-                  List.of(found),
-                  failures: const [],
-                  emptyMessage: '',
-                  checkedAt: DateTime.now(),
-                ),
-              );
-            }
-            return r;
-          },
-          onError: (Object e) => e,
-        ),
+        _lookupOne(id, q).then<Object>((r) {
+          // Show matches as each portal answers.
+          if (r.results.isNotEmpty) {
+            found.add(r);
+            onPartial?.call(
+              HmoLookupResult.mergeAll(
+                List.of(found),
+                failures: const [],
+                emptyMessage: '',
+                checkedAt: DateTime.now(),
+              ),
+            );
+          }
+          return r;
+        }, onError: (Object e) => e),
     ]);
     final parts = <HmoLookupResult>[];
     final failures = <String>[];
@@ -222,16 +220,32 @@ class HmoService {
       throw HmoLookupException(
         '${client.label} keeps signing us out. Try again shortly.',
       );
-    } on HttpException {
+    } on HttpException catch (e) {
+      throw HmoLookupException(_networkMessage(client.label, e.message));
+    } on SocketException catch (e) {
+      throw HmoLookupException(_networkMessage(client.label, e.message));
+    } on TlsException catch (e) {
       throw HmoLookupException(
-        'Could not reach the ${client.label} portal. Check the internet '
-        'connection and try again.',
+        _networkMessage(client.label, 'secure connection failed: ${e.message}'),
       );
-    } on SocketException {
+    } on TimeoutException {
       throw HmoLookupException(
-        'Could not reach the ${client.label} portal. Check the internet '
-        'connection and try again.',
+        _networkMessage(client.label, 'the portal did not answer in time'),
       );
+    } catch (e) {
+      throw HmoLookupException('${client.label} check failed: $e');
     }
+  }
+
+  /// Keeps the real reason (timeout, DNS, TLS, dropped connection) so a
+  /// failure is not hidden behind a blanket "check the internet".
+  static String _networkMessage(String label, String detail) {
+    final reason = detail.trim();
+    if (reason.isEmpty) {
+      return 'Could not reach the $label portal. Check the internet '
+          'connection and try again.';
+    }
+    return 'Could not reach the $label portal ($reason). '
+        'Check the internet connection and try again.';
   }
 }

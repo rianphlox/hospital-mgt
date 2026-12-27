@@ -206,10 +206,40 @@ class PhmlClient implements HmoClient {
       }
       throw const HmoPortalError('PHML portal sent an unreadable answer');
     }
-    final records = [
+    var records = [
       for (final row in data['data'] as List)
         if (row is Map) rowToMember(Map<String, dynamic>.from(row)),
     ];
+    // A multi-word name can miss if the list search wants the words in a
+    // different order. Search the longest word and keep names that contain
+    // every word typed.
+    final words = query
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((w) => w.length >= 3)
+        .toList();
+    if (records.isEmpty &&
+        words.length > 1 &&
+        !RegExp(r'^\d+$').hasMatch(query.trim())) {
+      final longest = [...words]..sort((a, b) => b.length.compareTo(a.length));
+      final extra = await s.http.request(
+        'GET',
+        '$base/hospital/dashboard/enrollees/datatables',
+        query: {
+          ...datatablesQuery(longest.first),
+          '_': '${DateTime.now().millisecondsSinceEpoch}',
+        },
+        headers: {..._ajax, 'X-CSRF-TOKEN': s.token},
+      );
+      final extraData = tryJson(extra.body);
+      if (extraData is Map && extraData['data'] is List) {
+        final upper = [for (final w in words) w.toUpperCase()];
+        records = [
+          for (final row in extraData['data'] as List)
+            if (row is Map) rowToMember(Map<String, dynamic>.from(row)),
+        ].where((m) => upper.every(m.name.toUpperCase().contains)).toList();
+      }
+    }
     final total = int.tryParse(str(data['recordsFiltered']));
     var people = records;
     var familyAdded = false;

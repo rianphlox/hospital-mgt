@@ -391,6 +391,46 @@ class HygeiaClient implements HmoClient {
     return found;
   }
 
+  static String _rowName(Map<String, dynamic> row) => [
+    row['firstname'],
+    row['othername'],
+    row['lastname'],
+  ].map((v) => str(v)).join(' ').toUpperCase();
+
+  /// Hygeia matches the typed words in order, so "Ifada David" finds nobody
+  /// while "David Ifada" finds the same person. Try the typed phrase, then
+  /// the reversed phrase, then each word, keeping people whose full name
+  /// contains every word typed.
+  Future<List<Map<String, dynamic>>> _searchByName(
+    _HygeiaSession s,
+    String query,
+  ) async {
+    final phrase = query.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final words = phrase.split(' ').where((w) => w.isNotEmpty).toList();
+    var rows = await _post(s, 'member/searchwithname', phrase);
+    if (rows.isNotEmpty || words.length < 2) return rows;
+
+    final reversed = words.reversed.join(' ');
+    if (reversed.toLowerCase() != phrase.toLowerCase()) {
+      rows = await _post(s, 'member/searchwithname', reversed);
+      if (rows.isNotEmpty) return rows;
+    }
+
+    final seen = <String>{};
+    final merged = <Map<String, dynamic>>[];
+    for (final w in words) {
+      if (w.replaceAll(RegExp(r'[^A-Za-z]'), '').length < 3) continue;
+      for (final row in await _post(s, 'member/searchwithname', w)) {
+        if (seen.add(_key(row))) merged.add(row);
+      }
+    }
+    final upper = [for (final w in words) w.toUpperCase()];
+    return [
+      for (final row in merged)
+        if (upper.every(_rowName(row).contains)) row,
+    ];
+  }
+
   @override
   Future<HmoSearchResult> search(Object session, String query) async {
     final s = session as _HygeiaSession;
@@ -417,11 +457,7 @@ class HygeiaClient implements HmoClient {
           'type at least 3 letters of the name, or the enrollee number.',
         );
       }
-      rows = await _post(
-        s,
-        'member/searchwithname',
-        q.replaceAll(RegExp(r'\s+'), ' '),
-      );
+      rows = await _searchByName(s, q);
     }
 
     // Principals: look up the rest of the family, unless the portal already

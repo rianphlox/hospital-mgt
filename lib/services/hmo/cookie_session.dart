@@ -24,7 +24,7 @@ class CookieSession {
   static const _maxRedirects = 5;
   static const _timeout = Duration(seconds: 25);
 
-  final HttpClient _client = HttpClient()..connectionTimeout = _timeout;
+  HttpClient _client = HttpClient()..connectionTimeout = _timeout;
 
   /// host -> cookie name -> value. Paths and expiry are ignored; fine for one
   /// portal per session.
@@ -68,7 +68,40 @@ class CookieSession {
     return host.entries.map((e) => '${e.key}=${e.value}').join('; ');
   }
 
+  /// One request, retried once on a fresh connection when the portal
+  /// connection fails (dropped keep-alive, brief network hiccup).
   Future<SessionResponse> request(
+    String method,
+    String url, {
+    Map<String, String>? query,
+    Map<String, String>? form,
+    Object? json,
+    Map<String, String>? headers,
+  }) async {
+    try {
+      return await _request(
+        method,
+        url,
+        query: query,
+        form: form,
+        json: json,
+        headers: headers,
+      );
+    } on HttpException {
+      _client.close(force: true);
+      _client = HttpClient()..connectionTimeout = _timeout;
+      return await _request(
+        method,
+        url,
+        query: query,
+        form: form,
+        json: json,
+        headers: headers,
+      );
+    }
+  }
+
+  Future<SessionResponse> _request(
     String method,
     String url, {
     Map<String, String>? query,
@@ -119,6 +152,8 @@ class CookieSession {
         throw HttpException(
           'Secure connection to ${target.host} failed: ${e.message}',
         );
+      } on HttpException catch (e) {
+        throw HttpException('${target.host}: ${e.message}');
       }
       _store(target, res);
 
@@ -137,10 +172,25 @@ class CookieSession {
         }
         continue;
       }
-      final text = await res
-          .transform(utf8.decoder)
-          .join()
-          .timeout(_timeout, onTimeout: () => '');
+      final String text;
+      try {
+        text = await res
+            .transform(utf8.decoder)
+            .join()
+            .timeout(_timeout, onTimeout: () => '');
+      } on TimeoutException {
+        throw HttpException('Timed out reading the answer from ${target.host}');
+      } on SocketException catch (e) {
+        throw HttpException(
+          'Connection to ${target.host} dropped while reading: ${e.message}',
+        );
+      } on TlsException catch (e) {
+        throw HttpException(
+          'Secure connection to ${target.host} failed: ${e.message}',
+        );
+      } on HttpException catch (e) {
+        throw HttpException('Bad answer from ${target.host}: ${e.message}');
+      }
       return SessionResponse(res.statusCode, target, redirects, text);
     }
   }

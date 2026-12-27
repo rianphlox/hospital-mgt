@@ -12,6 +12,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Write Firebase config
+        env:
+          FIREBASE_CONFIG_DART: ${{ secrets.FIREBASE_CONFIG_DART }}
+        run: printf '%s' "$FIREBASE_CONFIG_DART" > lib/config/firebase_config.dart
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

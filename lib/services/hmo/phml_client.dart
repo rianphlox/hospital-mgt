@@ -38,9 +38,6 @@ class PhmlClient implements HmoClient {
     'date_of_birth',
     'dependant_type',
   ];
-  static const notice =
-      "PHML enrollees assigned to this hospital. PHML's "
-      'list does not show whether cover is active.';
 
   @override
   String get id => 'phml';
@@ -269,7 +266,7 @@ class PhmlClient implements HmoClient {
     return HmoSearchResult(
       people,
       total: total != null && total > records.length ? total : null,
-      notice: familyAdded ? '$notice $familyNotice' : notice,
+      notice: familyAdded ? familyNotice : null,
     );
   }
 

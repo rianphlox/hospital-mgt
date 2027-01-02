@@ -345,7 +345,12 @@ void main() {
     final targets = [
       for (final q in api.nonPhoto.skip(1)) (q.body as Map)['SearchTarget'],
     ];
-    expect(targets, ['Ada Obi', '1234567']);
+    expect(targets.take(1), ['Ada Obi']);
+    expect(
+      targets.take(4),
+      unorderedEquals(['Ada Obi', 'Obi Ada', 'Ada', 'Obi']),
+    );
+    expect(targets.skip(4), ['1234567']);
   });
 
   test(

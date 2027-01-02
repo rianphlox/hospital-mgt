@@ -67,6 +67,32 @@ class PhmlClient implements HmoClient {
     };
   }
 
+  /// PHML usually omits cover status; honour it only when a row states it.
+  static bool _inactive(Map<String, dynamic> row) {
+    for (final key in const ['isterminated', 'is_terminated', 'isTerminated']) {
+      if (const ['true', '1', 'yes'].contains(str(row[key]).toLowerCase())) {
+        return true;
+      }
+    }
+    for (final key in const ['status', 'enrollee_status', 'member_status']) {
+      final status = str(row[key]).toLowerCase();
+      if (const [
+        'inactive',
+        'in-active',
+        'terminat',
+        'not active',
+        'suspend',
+        'expired',
+        'deleted',
+        'not eligible',
+        'ineligible',
+      ].any(status.contains)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static HmoMember rowToMember(Map<String, dynamic> row) {
     final nhis = str(row['nhis_no']);
     final type = cleanValue(row['dependant_type']) ?? '';
@@ -82,7 +108,7 @@ class PhmlClient implements HmoClient {
       sex: _sex(row['sex']),
       dateOfBirth: toDdMmYyyy(row['date_of_birth']),
       relationship: type.isEmpty ? null : titleCase(type),
-      status: 'on list',
+      status: _inactive(row) ? 'not eligible' : 'on list',
       familyId: nhis.isEmpty ? null : nhis,
       dependantNo: dependantNoOf(type),
     );
@@ -218,27 +244,49 @@ class PhmlClient implements HmoClient {
         .split(RegExp(r'\s+'))
         .where((w) => w.length >= 3)
         .toList();
-    if (records.isEmpty &&
-        words.length > 1 &&
-        !RegExp(r'^\d+$').hasMatch(query.trim())) {
-      final longest = [...words]..sort((a, b) => b.length.compareTo(a.length));
-      final extra = await s.http.request(
-        'GET',
-        '$base/hospital/dashboard/enrollees/datatables',
-        query: {
-          ...datatablesQuery(longest.first),
-          '_': '${DateTime.now().millisecondsSinceEpoch}',
-        },
-        headers: {..._ajax, 'X-CSRF-TOKEN': s.token},
+    final multiName =
+        query.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length >=
+            2 &&
+        words.isNotEmpty &&
+        !RegExp(r'^\d+$').hasMatch(query.trim());
+    final upper = [for (final w in words) w.toUpperCase()];
+    bool matches(HmoMember m) => upper.every(m.name.toUpperCase().contains);
+
+    if (multiName) {
+      records = deduplicateHmoMembers(
+        records.where(matches).toList(),
+        byNameToo: true,
       );
-      final extraData = tryJson(extra.body);
-      if (extraData is Map && extraData['data'] is List) {
-        final upper = [for (final w in words) w.toUpperCase()];
-        records = [
-          for (final row in extraData['data'] as List)
-            if (row is Map) rowToMember(Map<String, dynamic>.from(row)),
-        ].where((m) => upper.every(m.name.toUpperCase().contains)).toList();
+      if (needsMoreHmoMatches(records.map((m) => m.status != 'not eligible'))) {
+        final longest = [...words]
+          ..sort((a, b) => b.length.compareTo(a.length));
+        final extra = await s.http.request(
+          'GET',
+          '$base/hospital/dashboard/enrollees/datatables',
+          query: {
+            ...datatablesQuery(longest.first),
+            '_': '${DateTime.now().millisecondsSinceEpoch}',
+          },
+          headers: {..._ajax, 'X-CSRF-TOKEN': s.token},
+        );
+        if (extra.status == 401 ||
+            extra.status == 419 ||
+            extra.redirects.isNotEmpty) {
+          throw const HmoSessionExpired('PHML');
+        }
+        final extraData = tryJson(extra.body);
+        if (extraData is Map && extraData['data'] is List) {
+          records = deduplicateHmoMembers(
+            [
+              ...records,
+              for (final row in extraData['data'] as List)
+                if (row is Map) rowToMember(Map<String, dynamic>.from(row)),
+            ].where(matches).toList(),
+            byNameToo: true,
+          );
+        }
       }
+      records = activeHmoMembersFirst(records, words);
     }
     final total = int.tryParse(str(data['recordsFiltered']));
     var people = records;
@@ -294,7 +342,12 @@ class PhmlClient implements HmoClient {
       people = records; // Family details are a bonus; keep the list.
     }
     return HmoSearchResult(
-      people,
+      multiName
+          ? activeHmoMembersFirst(
+              deduplicateHmoMembers(people, byNameToo: true),
+              words,
+            )
+          : people,
       total: total != null && total > records.length ? total : null,
       notice: familyAdded ? familyNotice : null,
     );

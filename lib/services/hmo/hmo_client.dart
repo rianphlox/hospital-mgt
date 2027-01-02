@@ -61,7 +61,6 @@ class HmoPortalError implements Exception {
   String toString() => message;
 }
 
-
 int _memberRichness(HmoMember m) {
   var score = 0;
   if (m.status == 'eligible') {
@@ -88,7 +87,10 @@ List<HmoMember> deduplicateHmoMembers(
   final byKey = <String, HmoMember>{};
   for (final item in items) {
     final normId = item.memberId.replaceAll(RegExp(r'\s+'), '').toUpperCase();
-    final normName = item.name.trim().replaceAll(RegExp(r'\s+'), ' ').toUpperCase();
+    final normName = item.name
+        .trim()
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .toUpperCase();
     final key = byNameToo
         ? '$normId|$normName'
         : (normId.isNotEmpty ? normId : normName);
@@ -101,4 +103,54 @@ List<HmoMember> deduplicateHmoMembers(
     }
   }
   return [for (final k in order) byKey[k]!];
+}
+
+/// Stable ordering for multi-word name searches: active/eligible members
+/// first, and within each group the people whose own name matched the search.
+List<HmoMember> activeHmoMembersFirst(
+  List<HmoMember> items, [
+  List<String> words = const [],
+]) {
+  final upper = [
+    for (final w in words)
+      if (w.isNotEmpty) w.toUpperCase(),
+  ];
+  int rank(HmoMember m) {
+    final inactive = m.status == 'not eligible' ? 2 : 0;
+    final match = upper.every(m.name.toUpperCase().contains) ? 0 : 1;
+    return inactive + match;
+  }
+
+  final indexed = items.indexed.toList();
+  indexed.sort((a, b) {
+    final c = rank(a.$2).compareTo(rank(b.$2));
+    return c != 0 ? c : a.$1.compareTo(b.$1);
+  });
+  return [for (final e in indexed) e.$2];
+}
+
+bool needsMoreHmoMatches(Iterable<bool> activeFlags) {
+  var count = 0;
+  var active = false;
+  for (final f in activeFlags) {
+    count++;
+    if (f) active = true;
+  }
+  return count < 5 || !active;
+}
+
+List<String> hmoLongestWords(Iterable<String> words, [int limit = 3]) {
+  final unique = <String>[];
+  for (final w in words) {
+    if (w.replaceAll(RegExp(r'[^A-Za-z]'), '').length >= 3 &&
+        !unique.any((u) => u.toUpperCase() == w.toUpperCase())) {
+      unique.add(w);
+    }
+  }
+  final indexed = unique.indexed.toList()
+    ..sort((a, b) {
+      final c = b.$2.length.compareTo(a.$2.length);
+      return c != 0 ? c : a.$1.compareTo(b.$1);
+    });
+  return [for (final e in indexed.take(limit)) e.$2];
 }

@@ -9,6 +9,8 @@ import 'package:crownlog_flutter/services/hmo/phml_client.dart';
 import 'package:crownlog_flutter/services/hmo/tht_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'hmo_merged_search.dart';
+
 class _FakeClient implements HmoClient {
   int logins = 0;
   bool expireNext = false;
@@ -31,6 +33,7 @@ class _FakeClient implements HmoClient {
 }
 
 void main() {
+  mergedSearchTests();
   test('portal dates become dd/mm/yyyy', () {
     expect(toDdMmYyyy('2013-03-30T00:00:00'), '30/03/2013');
     expect(toDdMmYyyy('05 April, 1965'), '05/04/1965');

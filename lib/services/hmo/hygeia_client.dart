@@ -399,71 +399,74 @@ class HygeiaClient implements HmoClient {
     row['lastname'],
   ].map((v) => cleanText(str(v))).join(' ').toUpperCase();
 
-  /// Hygeia matches the typed words in order, so "Ifada David" finds nobody
-  /// while "David Ifada" finds the same person. Try the typed phrase, then
-  /// the reversed phrase, then each word, keeping people whose full name
-  /// contains every word typed.
+  /// Hygeia matches the typed words in order against first + last name (not
+  /// the middle name). Merge the typed phrase, the reversed phrase, two-word
+  /// pairs and, when needed, individual words; active matches come first.
   Future<List<Map<String, dynamic>>> _searchByName(
     _HygeiaSession s,
     String query,
   ) async {
     final phrase = query.trim().replaceAll(RegExp(r'\s+'), ' ');
     final words = phrase.split(' ').where((w) => w.isNotEmpty).toList();
-    var rows = await _post(s, 'member/searchwithname', phrase);
-    if (rows.isNotEmpty || words.length < 2) return rows;
+    final rows = await _post(s, 'member/searchwithname', phrase);
+    if (words.length < 2) return rows;
 
-    final reversed = words.reversed.join(' ');
-    if (reversed.toLowerCase() != phrase.toLowerCase()) {
-      rows = await _post(s, 'member/searchwithname', reversed);
-      if (rows.isNotEmpty) return rows;
+    final upper = [for (final w in words) w.toUpperCase()];
+    final now = _now();
+    final merged = <String, Map<String, dynamic>>{};
+    final tried = <String>{phrase.toLowerCase()};
+
+    bool active(Map<String, dynamic> row) =>
+        rowToMember(row, now).status != 'not eligible';
+
+    void add(List<Map<String, dynamic>> found) {
+      for (final row in found) {
+        if (!upper.every(_rowName(row).contains)) continue;
+        var key = _key(row).replaceAll(RegExp(r'\s+'), '').toUpperCase();
+        if (key == '/') key = 'name:${_rowName(row)}';
+        final cur = merged[key];
+        if (cur == null || (!active(cur) && active(row))) merged[key] = row;
+      }
     }
 
-    // Hygeia does not match a phrase that includes the middle name
-    // ("first middle last" finds nobody) but does match first + last
-    // in either order. Try two-word combinations, first + last first, and
-    // keep people whose full name contains every typed word.
-    if (words.length >= 3) {
-      final upper = [for (final w in words) w.toUpperCase()];
+    bool needMore() => needsMoreHmoMatches(merged.values.map(active));
+
+    Future<void> search(Iterable<String> candidates) async {
+      final batch = <String>[];
+      for (final c in candidates) {
+        if (tried.add(c.toLowerCase())) batch.add(c);
+      }
+      if (batch.isEmpty) return;
+      final answers = await Future.wait([
+        for (final c in batch) _post(s, 'member/searchwithname', c),
+      ]);
+      for (final answer in answers) {
+        add(answer);
+      }
+    }
+
+    add(rows);
+    if (needMore()) await search([words.reversed.join(' ')]);
+
+    if (words.length >= 3 && needMore()) {
       final pairs = <List<int>>[
         [0, words.length - 1],
         for (var i = 0; i < words.length; i++)
           for (var j = i + 1; j < words.length; j++)
             if (!(i == 0 && j == words.length - 1)) [i, j],
       ];
-      final tried = <String>{phrase.toLowerCase(), reversed.toLowerCase()};
-      for (final pair in pairs) {
+      for (final pair in pairs.take(6)) {
+        if (!needMore()) break;
         final i = pair[0];
         final j = pair[1];
-        final matched = <Map<String, dynamic>>[];
-        final seen = <String>{};
-        for (final cand in [
-          '${words[i]} ${words[j]}',
-          '${words[j]} ${words[i]}',
-        ]) {
-          if (!tried.add(cand.toLowerCase())) continue;
-          for (final row in await _post(s, 'member/searchwithname', cand)) {
-            if (upper.every(_rowName(row).contains) && seen.add(_key(row))) {
-              matched.add(row);
-            }
-          }
-        }
-        if (matched.isNotEmpty) return matched;
+        await search(['${words[i]} ${words[j]}', '${words[j]} ${words[i]}']);
       }
     }
 
-    final seen = <String>{};
-    final merged = <Map<String, dynamic>>[];
-    for (final w in words) {
-      if (w.replaceAll(RegExp(r'[^A-Za-z]'), '').length < 3) continue;
-      for (final row in await _post(s, 'member/searchwithname', w)) {
-        if (seen.add(_key(row))) merged.add(row);
-      }
-    }
-    final upper = [for (final w in words) w.toUpperCase()];
-    return [
-      for (final row in merged)
-        if (upper.every(_rowName(row).contains)) row,
-    ];
+    if (needMore()) await search(hmoLongestWords(words, 3));
+
+    final all = merged.values.toList();
+    return [...all.where(active), ...all.where((r) => !active(r))];
   }
 
   @override
@@ -518,13 +521,37 @@ class HygeiaClient implements HmoClient {
     ]);
     rows = [...rows, for (final f in families) ...f];
 
+    final words = q.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+    final multiName = !looksLikeId(q) && words.length >= 2;
+    if (multiName) {
+      final upper = [for (final w in words) w.toUpperCase()];
+      final indexed = [
+        for (final (i, r) in rows.indexed)
+          (
+            i,
+            r,
+            (rowToMember(r, now).status == 'not eligible' ? 2 : 0) +
+                (upper.every(_rowName(r).contains) ? 0 : 1),
+          ),
+      ];
+      indexed.sort((a, b) {
+        final c = a.$3.compareTo(b.$3);
+        return c != 0 ? c : a.$1.compareTo(b.$1);
+      });
+      rows = [for (final e in indexed) e.$2];
+    }
     final photos = await Future.wait([
       for (final (i, r) in rows.indexed)
         i < maxPhotoLookups ? _photoUrl(s, r['memberid']) : Future.value(null),
     ]);
-    return HmoSearchResult([
+    final result = [
       for (final (i, r) in rows.indexed)
         rowToMember(r, now, photoUrl: photos[i]),
-    ]);
+    ];
+    return HmoSearchResult(
+      multiName
+          ? activeHmoMembersFirst(deduplicateHmoMembers(result), words)
+          : result,
+    );
   }
 }

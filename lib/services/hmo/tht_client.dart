@@ -312,7 +312,8 @@ class ThtClient implements HmoClient {
       final newTerm = str(row['IsTerminated']).toLowerCase() == 'true';
       final curHasPix = str(cur['PixPath'] ?? cur['pixpath']).isNotEmpty;
       final newHasPix = str(row['PixPath'] ?? row['pixpath']).isNotEmpty;
-      if ((curTerm && !newTerm) || (curTerm == newTerm && !curHasPix && newHasPix)) {
+      if ((curTerm && !newTerm) ||
+          (curTerm == newTerm && !curHasPix && newHasPix)) {
         byKey[key] = row;
       }
     }
@@ -415,6 +416,63 @@ class ThtClient implements HmoClient {
 
     HmoPortalError? tooMany;
     var anyAnswered = false;
+
+    if (q.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length >= 2) {
+      bool terminated(Map<String, dynamic> r) =>
+          str(r['IsTerminated']).toLowerCase() == 'true';
+      var merged = <Map<String, dynamic>>[];
+      bool needMore() => needsMoreHmoMatches(merged.map((r) => !terminated(r)));
+
+      Future<void> run(String option, String w) async {
+        final List<Map<String, dynamic>> rows;
+        try {
+          rows = await _searchMembers(s, option, w);
+        } on HmoPortalError catch (e) {
+          if (e.message.contains('too many')) {
+            tooMany = e;
+            return;
+          }
+          rethrow;
+        }
+        anyAnswered = true;
+        merged = _dedupRawRows([
+          ...merged,
+          for (final row in rows)
+            if (words.every(_fullName(row).contains)) row,
+        ]);
+      }
+
+      for (final w in words.take(3)) {
+        await run('lastname', w);
+        if (!needMore()) break;
+      }
+      if (needMore()) {
+        for (final w in words.take(3)) {
+          await run('firstname', w);
+        }
+      }
+      if (merged.isEmpty) {
+        if (!anyAnswered && tooMany != null) throw tooMany!;
+        return const HmoSearchResult([]);
+      }
+      final matches = [
+        ...merged.where((r) => !terminated(r)),
+        ...merged.where(terminated),
+      ];
+      const limit = 50;
+      final shown = await _withFamilies(s, matches.take(limit).toList());
+      final people = await _withEligibility(s, shown);
+      final result = _result(
+        activeHmoMembersFirst(people, words),
+        total: matches.length > limit ? matches.length : null,
+      );
+      return HmoSearchResult(
+        activeHmoMembersFirst(result.records, words),
+        total: result.total,
+        notice: result.notice,
+      );
+    }
+
     for (final option in const ['lastname', 'firstname']) {
       for (final w in words.take(3)) {
         final List<Map<String, dynamic>> rows;

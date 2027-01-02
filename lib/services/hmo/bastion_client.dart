@@ -184,9 +184,10 @@ class BastionClient implements HmoClient {
     return _BastionSession(http);
   }
 
-  @override
-  Future<HmoSearchResult> search(Object session, String query) async {
-    final s = session as _BastionSession;
+  Future<List<BastionSearchRow>> _searchRows(
+    _BastionSession s,
+    String query,
+  ) async {
     final r = await s.http.request(
       'POST',
       '$base$_eligibilityPath',
@@ -197,7 +198,7 @@ class BastionClient implements HmoClient {
       throw const HmoSessionExpired('Bastion Health');
     }
     if (r.status >= 400) {
-      throw HmoPortalError('Bastion portal error (${r.status})');
+      throw HmoPortalError('Bastion portal error (exited)');
     }
     if (_looksLikeLoginPage(r.body)) {
       throw const HmoSessionExpired('Bastion Health');
@@ -208,6 +209,63 @@ class BastionClient implements HmoClient {
         'Bastion portal sent an answer the app could not read',
       );
     }
+    return rows;
+  }
+
+  @override
+  Future<HmoSearchResult> search(Object session, String query) async {
+    final s = session as _BastionSession;
+    var rows = await _searchRows(s, query);
+    final phrase = query.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final words = phrase
+        .toUpperCase()
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .toList();
+    final multiName = !isMemberIdQuery(query) && words.length >= 2;
+
+    // All fallback searches use this same session; none of them logs in.
+    if (multiName) {
+      final merged = <String, BastionSearchRow>{};
+      void add(List<BastionSearchRow> found) {
+        for (final row in found) {
+          if (!words.every(row.member.name.toUpperCase().contains)) continue;
+          final id = row.member.memberId
+              .replaceAll(RegExp(r'\s+'), '')
+              .toUpperCase();
+          final key = id.isNotEmpty ? id : row.member.name.toUpperCase();
+          final cur = merged[key];
+          if (cur == null ||
+              (cur.member.status == 'not eligible' &&
+                  row.member.status != 'not eligible')) {
+            merged[key] = row;
+          }
+        }
+      }
+
+      bool needMore() => needsMoreHmoMatches(
+        merged.values.map((row) => row.member.status != 'not eligible'),
+      );
+
+      add(rows);
+      final tried = <String>{phrase.toUpperCase()};
+      final reversed = phrase.split(' ').reversed.join(' ');
+      if (needMore() && tried.add(reversed.toUpperCase())) {
+        add(await _searchRows(s, reversed));
+      }
+      if (needMore()) {
+        final longest = hmoLongestWords(phrase.split(' '), 1);
+        if (longest.isNotEmpty && tried.add(longest.first.toUpperCase())) {
+          add(await _searchRows(s, longest.first));
+        }
+      }
+      final all = merged.values.toList();
+      rows = [
+        ...all.where((row) => row.member.status != 'not eligible'),
+        ...all.where((row) => row.member.status == 'not eligible'),
+      ];
+    }
+
     final members = [for (final row in rows) row.member];
     // Benefit details are a bonus; a failed summary never hides a match.
     final lookups = rows
@@ -225,7 +283,10 @@ class BastionClient implements HmoClient {
         members[at] = withBenefit(members[at], benefit);
       }
     }
-    return HmoSearchResult(deduplicateHmoMembers(members));
+    final deduped = deduplicateHmoMembers(members);
+    return HmoSearchResult(
+      multiName ? activeHmoMembersFirst(deduped, words) : deduped,
+    );
   }
 
   Future<BastionBenefit?> _benefit(_BastionSession s, String path) async {
@@ -344,8 +405,9 @@ class BastionClient implements HmoClient {
       'nov',
       'dec',
     ];
-    final dmy = RegExp(r'^(\d{1,2})[- ]([A-Za-z]{3,9})[- ](\d{4})$')
-        .firstMatch(s);
+    final dmy = RegExp(
+      r'^(\d{1,2})[- ]([A-Za-z]{3,9})[- ](\d{4})$',
+    ).firstMatch(s);
     if (dmy != null) {
       final m = months.indexOf(dmy[2]!.substring(0, 3).toLowerCase());
       if (m >= 0) {
@@ -353,8 +415,9 @@ class BastionClient implements HmoClient {
             '${(m + 1).toString().padLeft(2, '0')}/${dmy[3]}';
       }
     }
-    final mdy = RegExp(r'^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})$')
-        .firstMatch(s);
+    final mdy = RegExp(
+      r'^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})$',
+    ).firstMatch(s);
     if (mdy != null) {
       final m = months.indexOf(mdy[1]!.substring(0, 3).toLowerCase());
       if (m >= 0) {

@@ -58,7 +58,21 @@ const _entities = {
 /// &#x27; ..., any case), turns non-breaking spaces into spaces, collapses
 /// runs of whitespace and trims.
 String cleanText(String s) {
-  final decoded = s.replaceAllMapped(
+  var decoded = s;
+  // Decode repeatedly so double-encoded entities ("&amp;nbsp;") are cleaned too.
+  for (var pass = 0; pass < 3; pass++) {
+    final next = _decodeEntities(decoded);
+    if (next == decoded) break;
+    decoded = next;
+  }
+  return decoded
+      .replaceAll('\u00A0', ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+}
+
+String _decodeEntities(String s) {
+  return s.replaceAllMapped(
     RegExp(r'&(#x[0-9a-f]+|#[0-9]+|[a-z]+);', caseSensitive: false),
     (m) {
       final e = m[1]!.toLowerCase();
@@ -74,10 +88,6 @@ String cleanText(String s) {
       return _entities[e] ?? m[0]!;
     },
   );
-  return decoded
-      .replaceAll('\u00A0', ' ')
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .trim();
 }
 
 /// Cleans [s] (see [cleanText]) and title-cases it: "JOHN DOE" -> "John Doe".

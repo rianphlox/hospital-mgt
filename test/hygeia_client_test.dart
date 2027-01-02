@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crownlog_flutter/models/hmo_models.dart';
+import 'package:crownlog_flutter/services/hmo/hmo_format.dart';
 import 'package:crownlog_flutter/services/hmo/hmo_client.dart';
 import 'package:crownlog_flutter/services/hmo/hmo_registry.dart';
 import 'package:crownlog_flutter/services/hmo/hygeia_client.dart';
@@ -651,5 +652,76 @@ void main() {
       }),
       0,
     );
+  });
+
+  group('middle-name search and HTML entities', () {
+    Map<String, dynamic> fam(int dep, String first, String other, String last) =>
+        _row(
+          memberid: 500 + dep,
+          legacy: '9000001',
+          dep: dep,
+          first: first,
+          other: other,
+          last: last,
+        );
+
+    void setUpFamily() {
+      final principal = fam(0, 'CHIDI', '&nbsp;', 'OKAFOR');
+      final amaka = fam(1, 'AMAKA', 'NGOZI', 'OKAFOR');
+      final emeka = fam(2, 'EMEKA', 'CHUKWU', 'OKAFOR');
+      final other = _row(
+        memberid: 601,
+        legacy: '9000002',
+        first: 'NGOZI',
+        other: 'ADAOBI',
+        last: 'AMAKA',
+      );
+      api.byId['9000001/0'] = [principal];
+      api.byId['9000001/1'] = [amaka];
+      api.byId['9000001/2'] = [emeka];
+      // Like the live portal: first + last in either order matches, the
+      // three-word phrase with the middle name matches nobody, and single
+      // common words return a capped list that does not include her.
+      api.byName['Amaka Okafor'] = [amaka];
+      api.byName['Okafor Amaka'] = [amaka];
+      api.byName['Amaka Ngozi'] = [other];
+      api.byName['Amaka'] = [other];
+      api.byName['Ngozi'] = [other];
+      api.byName['Okafor'] = [other];
+    }
+
+    for (final q in [
+      'Amaka Ngozi Okafor',
+      'Okafor Ngozi Amaka',
+      'Amaka Okafor',
+      'Okafor Amaka',
+    ]) {
+      test('finds the dependant and her family for "$q"', () async {
+        setUpFamily();
+        final session = await client.login(creds);
+        final r = await client.search(session, q);
+        final ids = [for (final m in r.records) m.memberId];
+        expect(ids, contains('9000001/1'));
+        expect(ids, containsAll(['9000001/0', '9000001/2']));
+        expect(ids, isNot(contains('9000002/0')));
+        for (final m in r.records) {
+          expect(m.name.contains('&'), isFalse);
+          expect(m.name.toLowerCase().contains('nbsp'), isFalse);
+        }
+        final principal = r.records.firstWhere(
+          (m) => m.memberId == '9000001/0',
+        );
+        expect(principal.name, 'Chidi Okafor');
+      });
+    }
+
+    test('&nbsp; in a name part is shown as a space', () {
+      final m = HygeiaClient.rowToMember(
+        _row(first: 'BIMPE', other: '&nbsp;', last: 'OKONKWO'),
+        _today,
+      );
+      expect(m.name, 'Bimpe Okonkwo');
+      expect(cleanText('Bimpe &amp;nbsp; Okonkwo'), 'Bimpe Okonkwo');
+    });
   });
 }

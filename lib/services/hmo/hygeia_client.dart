@@ -381,7 +381,9 @@ class HygeiaClient implements HmoClient {
       add(await _tryNumber(s, legacy));
       if (found.isNotEmpty) return found;
     }
-    final hits = await probe([for (var d = 1; d <= firstProbeBatch; d++) '$d']);
+    // Start at 0 so the principal is included when the match was a dependant
+    // (the bare number answers 400 on the live portal).
+    final hits = await probe([for (var d = 0; d <= firstProbeBatch; d++) '$d']);
     if (hits.contains(firstProbeBatch) || hits.contains(firstProbeBatch - 1)) {
       await probe([
         for (var d = firstProbeBatch + 1; d <= maxDependantProbes; d++) '$d',
@@ -395,7 +397,7 @@ class HygeiaClient implements HmoClient {
     row['firstname'],
     row['othername'],
     row['lastname'],
-  ].map((v) => str(v)).join(' ').toUpperCase();
+  ].map((v) => cleanText(str(v))).join(' ').toUpperCase();
 
   /// Hygeia matches the typed words in order, so "Ifada David" finds nobody
   /// while "David Ifada" finds the same person. Try the typed phrase, then
@@ -414,6 +416,39 @@ class HygeiaClient implements HmoClient {
     if (reversed.toLowerCase() != phrase.toLowerCase()) {
       rows = await _post(s, 'member/searchwithname', reversed);
       if (rows.isNotEmpty) return rows;
+    }
+
+    // Hygeia does not match a phrase that includes the middle name
+    // ("first middle last" finds nobody) but does match first + last
+    // in either order. Try two-word combinations, first + last first, and
+    // keep people whose full name contains every typed word.
+    if (words.length >= 3) {
+      final upper = [for (final w in words) w.toUpperCase()];
+      final pairs = <List<int>>[
+        [0, words.length - 1],
+        for (var i = 0; i < words.length; i++)
+          for (var j = i + 1; j < words.length; j++)
+            if (!(i == 0 && j == words.length - 1)) [i, j],
+      ];
+      final tried = <String>{phrase.toLowerCase(), reversed.toLowerCase()};
+      for (final pair in pairs) {
+        final i = pair[0];
+        final j = pair[1];
+        final matched = <Map<String, dynamic>>[];
+        final seen = <String>{};
+        for (final cand in [
+          '${words[i]} ${words[j]}',
+          '${words[j]} ${words[i]}',
+        ]) {
+          if (!tried.add(cand.toLowerCase())) continue;
+          for (final row in await _post(s, 'member/searchwithname', cand)) {
+            if (upper.every(_rowName(row).contains) && seen.add(_key(row))) {
+              matched.add(row);
+            }
+          }
+        }
+        if (matched.isNotEmpty) return matched;
+      }
     }
 
     final seen = <String>{};
@@ -470,7 +505,9 @@ class HygeiaClient implements HmoClient {
     }
     final principals = <String>{
       for (final r in rows)
-        if (dependantNoOf(r) == 0 &&
+        // A name search can land on a dependant (a dependant matched by
+        // name), so name matches expand their family too.
+        if ((dependantNoOf(r) == 0 || !looksLikeId(q)) &&
             familyOf(r).isNotEmpty &&
             !(looksLikeId(q) && perFamily[familyOf(r)]! > 1))
           familyOf(r),

@@ -489,4 +489,109 @@ void main() {
       expect(f.dependants.map((m) => m.relationship), ['Spouse', 'Child 1']);
     });
   });
+
+  group('THT search, dedup, and photos (local fake portal)', () {
+    late HttpServer server;
+    late ThtClient client;
+    late List<String> eligibilityCalls;
+
+    setUp(() async {
+      eligibilityCalls = [];
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        final path = req.uri.path;
+        final q = req.uri.queryParameters;
+        final res = req.response..headers.contentType = ContentType.json;
+        if (path == '/portal/' || path == '/portal') {
+          res.headers.contentType = ContentType.html;
+          res.write('<html>login</html>');
+        } else if (path == '/portal/Main/Login') {
+          res.headers.contentType = ContentType.html;
+          res.write('<html>dashboard</html>');
+        } else if (path == '/portal/api/AccountLogin/SearchMembers') {
+          final opt = q['option'] ?? '';
+          final val = (q['value'] ?? '').toUpperCase();
+          final principal = {
+            'LegacyCode': '1000000001-00',
+            'FirstName': 'CHUKWUMA PETER',
+            'OtherName': '',
+            'LastName': 'NWOSU',
+            'DependantID': 0,
+            'DependantType': 'Principal',
+            'IsTerminated': 'false',
+            'PixPath': r'R:\pictures\1000000001-00.jpg',
+          };
+          final son = {
+            'LegacyCode': '1000000001-01',
+            'FirstName': 'DAVID',
+            'OtherName': '',
+            'LastName': 'CHUKWUMA',
+            'DependantID': 1,
+            'DependantType': 'Son',
+            'IsTerminated': 'false',
+            'PixPath': r'R:\pictures\1000000001-01.jpg',
+          };
+          if (opt == 'lastname' && val == 'NWOSU') {
+            // Simulate THT returning 4 duplicate rows for the principal
+            res.write(jsonEncode([principal, principal, principal, principal, son]));
+          } else if (opt == 'lastname' && val == 'CHUKWUMA') {
+            res.write(jsonEncode([son]));
+          } else if (opt == 'firstname' && val == 'CHUKWUMA') {
+            res.write(jsonEncode([principal, principal]));
+          } else if (opt == 'firstname' && val == 'PETER') {
+            res.write(jsonEncode({'Message': 'An error has occurred.'}));
+          } else if (opt == 'IID' && val == '1000000001') {
+            res.write(jsonEncode([principal, son]));
+          } else {
+            res.write(jsonEncode([]));
+          }
+        } else if (path == '/portal/api/AccountLogin/GetEligibilityIID') {
+          final iid = q['iid'] ?? '';
+          eligibilityCalls.add(iid);
+          final dep = iid.endsWith('-01') ? 1 : 0;
+          res.write(jsonEncode([
+            {
+              'LegacyCode': iid,
+              'FirstName': dep == 1 ? 'DAVID' : 'CHUKWUMA PETER',
+              'LastName': dep == 1 ? 'CHUKWUMA' : 'NWOSU',
+              'DependantID': dep,
+              'DependantType': dep == 1 ? 'Son' : 'Principal',
+              'EligibilityStatus': 'ELIGIBLE',
+              'PixPath': 'R:\\pictures\\$iid.jpg',
+            }
+          ]));
+        } else {
+          res.statusCode = 404;
+        }
+        await res.close();
+      });
+      client = ThtClient(base: 'http://127.0.0.1:${server.port}/portal');
+    });
+
+    tearDown(() => server.close(force: true));
+
+    test('deduplicates 4x SearchMembers rows and resolves Windows PixPath', () async {
+      final s = await client.login(const HmoCredentials('u', 'p'));
+      final r = await client.search(s, 'Chukwuma Peter Nwosu');
+      expect(r.records.map((m) => m.memberId), ['1000000001-00', '1000000001-01']);
+      expect(eligibilityCalls.where((id) => id == '1000000001-00').length, 1);
+      expect(
+        r.records.first.photoUrl,
+        '${ThtClient.photoBase}1000000001-00.jpg',
+      );
+    });
+
+    test('falls back to firstname search for first + middle name in any order', () async {
+      final s = await client.login(const HmoCredentials('u', 'p'));
+      for (final q in const ['Chukwuma Peter', 'Peter Chukwuma']) {
+        final r = await client.search(s, q);
+        expect(r.records.map((m) => m.memberId), ['1000000001-00', '1000000001-01']);
+        expect(r.records.first.name, 'Chukwuma Peter Nwosu');
+        expect(
+          r.records.first.photoUrl,
+          '${ThtClient.photoBase}1000000001-00.jpg',
+        );
+      }
+    });
+  });
 }

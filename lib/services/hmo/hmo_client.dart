@@ -60,3 +60,45 @@ class HmoPortalError implements Exception {
   @override
   String toString() => message;
 }
+
+
+int _memberRichness(HmoMember m) {
+  var score = 0;
+  if (m.status == 'eligible') {
+    score += 100;
+  } else if (m.status == 'on list') {
+    score += 50;
+  }
+  if (m.hasPhoto) score += 16;
+  if (m.dateOfBirth != null && m.dateOfBirth!.isNotEmpty) score += 8;
+  if (m.plan != null && m.plan!.isNotEmpty) score += 4;
+  if (m.relationship != null && m.relationship!.isNotEmpty) score += 2;
+  if (m.sex != null && m.sex!.isNotEmpty) score += 1;
+  return score;
+}
+
+/// Deduplicates [items] by normalized memberId (or memberId + name when
+/// [byNameToo] is true, for portals like PHML where dependants can share the
+/// principal's NHIS number), keeping the richest/active row in first-seen order.
+List<HmoMember> deduplicateHmoMembers(
+  List<HmoMember> items, {
+  bool byNameToo = false,
+}) {
+  final order = <String>[];
+  final byKey = <String, HmoMember>{};
+  for (final item in items) {
+    final normId = item.memberId.replaceAll(RegExp(r'\s+'), '').toUpperCase();
+    final normName = item.name.trim().replaceAll(RegExp(r'\s+'), ' ').toUpperCase();
+    final key = byNameToo
+        ? '$normId|$normName'
+        : (normId.isNotEmpty ? normId : normName);
+    final existing = byKey[key];
+    if (existing == null) {
+      order.add(key);
+      byKey[key] = item;
+    } else if (_memberRichness(item) > _memberRichness(existing)) {
+      byKey[key] = item;
+    }
+  }
+  return [for (final k in order) byKey[k]!];
+}

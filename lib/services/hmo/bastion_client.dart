@@ -225,7 +225,7 @@ class BastionClient implements HmoClient {
         members[at] = withBenefit(members[at], benefit);
       }
     }
-    return HmoSearchResult(members);
+    return HmoSearchResult(deduplicateHmoMembers(members));
   }
 
   Future<BastionBenefit?> _benefit(_BastionSession s, String path) async {

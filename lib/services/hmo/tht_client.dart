@@ -32,6 +32,7 @@ class ThtClient implements HmoClient {
   static String? photoUrlFrom(Object? pixPath) {
     final p = str(pixPath);
     if (p.isEmpty) return null;
+    if (p.startsWith('http://') || p.startsWith('https://')) return p;
     final file = p.split(RegExp(r'[\\/]')).last.trim();
     if (file.isEmpty) return null;
     return '$photoBase${Uri.encodeComponent(file)}';
@@ -290,14 +291,43 @@ class ThtClient implements HmoClient {
   /// returns the principal and every dependant; rows from other families
   /// that merely contain the digits are dropped). Never throws on a family
   /// lookup error other than an expired session; the matches still show.
+  /// Deduplicates raw SearchMembers rows by normalized LegacyCode (active and
+  /// photo-bearing rows preferred). THT frequently returns the same enrollee
+  /// multiple times in a single SearchMembers response.
+  static List<Map<String, dynamic>> _dedupRawRows(
+    List<Map<String, dynamic>> rows,
+  ) {
+    final order = <String>[];
+    final byKey = <String, Map<String, dynamic>>{};
+    for (final row in rows) {
+      final key = normaliseId(str(row['LegacyCode']));
+      if (key.isEmpty) continue;
+      final cur = byKey[key];
+      if (cur == null) {
+        order.add(key);
+        byKey[key] = row;
+        continue;
+      }
+      final curTerm = str(cur['IsTerminated']).toLowerCase() == 'true';
+      final newTerm = str(row['IsTerminated']).toLowerCase() == 'true';
+      final curHasPix = str(cur['PixPath'] ?? cur['pixpath']).isNotEmpty;
+      final newHasPix = str(row['PixPath'] ?? row['pixpath']).isNotEmpty;
+      if ((curTerm && !newTerm) || (curTerm == newTerm && !curHasPix && newHasPix)) {
+        byKey[key] = row;
+      }
+    }
+    return [for (final k in order) byKey[k]!];
+  }
+
   Future<List<Map<String, dynamic>>> _withFamilies(
     CookieSession s,
     List<Map<String, dynamic>> rows, {
     String? alreadySearched,
   }) async {
-    final seen = {for (final r in rows) str(r['LegacyCode']).toUpperCase()};
+    final baseRows = _dedupRawRows(rows);
+    final seen = {for (final r in baseRows) normaliseId(str(r['LegacyCode']))};
     final families = <String>[];
-    for (final r in rows) {
+    for (final r in baseRows) {
       final f = familyIdOf(str(r['LegacyCode']));
       if (f.isEmpty || families.contains(f) || f == alreadySearched) continue;
       families.add(f);
@@ -318,22 +348,24 @@ class ThtClient implements HmoClient {
     ]);
     final extra = <Map<String, dynamic>>[];
     for (final list in found) {
-      for (final r in list) {
-        if (seen.add(str(r['LegacyCode']).toUpperCase())) extra.add(r);
+      for (final r in _dedupRawRows(list)) {
+        if (seen.add(normaliseId(str(r['LegacyCode'])))) extra.add(r);
       }
     }
-    return [...rows, ...extra];
+    return [...baseRows, ...extra];
   }
 
-  HmoSearchResult _result(List<HmoMember> people, {int? total}) =>
-      HmoSearchResult(
-        people,
-        total: total,
-        notice: people.length > maxEligibilityChecks
-            ? 'Live eligibility shown for the first $maxEligibilityChecks '
-                  'people. Search a member ID to check the others.'
-            : null,
-      );
+  HmoSearchResult _result(List<HmoMember> people, {int? total}) {
+    final deduped = deduplicateHmoMembers(people);
+    return HmoSearchResult(
+      deduped,
+      total: total,
+      notice: deduped.length > maxEligibilityChecks
+          ? 'Live eligibility shown for the first $maxEligibilityChecks '
+                'people. Search a member ID to check the others.'
+          : null,
+    );
+  }
 
   @override
   Future<HmoSearchResult> search(Object session, String query) async {
@@ -365,9 +397,9 @@ class ThtClient implements HmoClient {
       return HmoSearchResult(m == null ? const [] : [m]);
     }
 
-    // Name search. The portal only searches last names, so try each word
-    // (longest first) as the last name and keep people whose full name has
-    // every word typed.
+    // Name search. Try each word (longest first) against lastname first, then
+    // firstname (so searching first + middle names without the surname still
+    // finds the member), keeping people whose full name has every word typed.
     final words = q
         .toUpperCase()
         .split(RegExp(r'\s+'))
@@ -383,38 +415,40 @@ class ThtClient implements HmoClient {
 
     HmoPortalError? tooMany;
     var anyAnswered = false;
-    for (final w in words.take(3)) {
-      final List<Map<String, dynamic>> rows;
-      try {
-        rows = await _searchMembers(s, 'lastname', w);
-      } on HmoPortalError catch (e) {
-        // A common word (e.g. "DAVID") makes the portal answer with an
-        // error because too many members match. Try the other words.
-        if (e.message.contains('too many')) {
-          tooMany = e;
-          continue;
+    for (final option in const ['lastname', 'firstname']) {
+      for (final w in words.take(3)) {
+        final List<Map<String, dynamic>> rows;
+        try {
+          rows = await _searchMembers(s, option, w);
+        } on HmoPortalError catch (e) {
+          // A common word (e.g. "DAVID") makes the portal answer with an
+          // error because too many members match. Try the other words.
+          if (e.message.contains('too many')) {
+            tooMany = e;
+            continue;
+          }
+          rethrow;
         }
-        rethrow;
-      }
-      anyAnswered = true;
-      final matches = [
-        for (final row in rows)
-          if (words.every(_fullName(row).contains)) row,
-      ];
-      if (matches.isNotEmpty) {
-        // Active members first, so the live checks go to likely patients.
-        bool terminated(Map<String, dynamic> r) =>
-            str(r['IsTerminated']).toLowerCase() == 'true';
-        final active = [...matches.where((r) => !terminated(r))];
-        matches
-          ..removeWhere((r) => !terminated(r))
-          ..insertAll(0, active);
-        const limit = 50;
-        final shown = await _withFamilies(s, matches.take(limit).toList());
-        return _result(
-          await _withEligibility(s, shown),
-          total: matches.length > limit ? matches.length : null,
-        );
+        anyAnswered = true;
+        final matches = [
+          for (final row in _dedupRawRows(rows))
+            if (words.every(_fullName(row).contains)) row,
+        ];
+        if (matches.isNotEmpty) {
+          // Active members first, so the live checks go to likely patients.
+          bool terminated(Map<String, dynamic> r) =>
+              str(r['IsTerminated']).toLowerCase() == 'true';
+          final active = [...matches.where((r) => !terminated(r))];
+          matches
+            ..removeWhere((r) => !terminated(r))
+            ..insertAll(0, active);
+          const limit = 50;
+          final shown = await _withFamilies(s, matches.take(limit).toList());
+          return _result(
+            await _withEligibility(s, shown),
+            total: matches.length > limit ? matches.length : null,
+          );
+        }
       }
     }
     if (!anyAnswered && tooMany != null) throw tooMany;
